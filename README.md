@@ -26,8 +26,9 @@ monitor under the cursor and leaves the other screens as they are.
 > administrator rights, so look through the code before you trust it.
 
 > [!WARNING]
-> **Not tested yet:** other resolutions and display scales, and games or other full screen
-> apps. So far it has been used only on one PC with a 2560×1440 and a 1920×1080 monitor.
+> **Not tested yet:** other resolutions and display scales. So far it has been used only on one
+> PC with a 2560×1440 and a 1920×1080 monitor, where it also worked with a few games and full
+> screen apps.
 
 ## Features
 

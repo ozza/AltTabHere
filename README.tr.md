@@ -26,9 +26,9 @@ imlecin bulunduğu monitörde gösterir, diğer ekranlara dokunmaz.
 > yönetici izniyle çalıştığı için, güvenmeden önce kodu incelemenizi öneririz.
 
 > [!WARNING]
-> **Henüz denenmedi:** farklı çözünürlükler ve ekran ölçekleri, oyunlar ve diğer tam ekran
-> uygulamalar. Şimdiye kadar yalnızca 2560×1440 ve 1920×1080 iki monitörü olan tek bir
-> bilgisayarda kullanıldı.
+> **Henüz denenmedi:** farklı çözünürlükler ve ekran ölçekleri. Şimdiye kadar yalnızca
+> 2560×1440 ve 1920×1080 iki monitörü olan tek bir bilgisayarda kullanıldı; orada birkaç oyun ve
+> tam ekran uygulamayla da sorunsuz çalıştı.
 
 ## Özellikler
 
