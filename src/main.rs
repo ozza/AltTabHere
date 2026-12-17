@@ -86,7 +86,7 @@ unsafe extern "system" fn window_proc(
         WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize => {}
         WM_MEASUREITEM if menu_style::measure(lparam) => return LRESULT(1),
         WM_DRAWITEM if menu_style::draw(lparam) => return LRESULT(1),
-        WM_TIMER if matches!(wparam.0, keeper::TIMER_SETTLE | keeper::TIMER_RECHECK) => {
+        WM_TIMER if matches!(wparam.0, keeper::TIMER_SETTLE | keeper::TIMER_RECHECK | keeper::TIMER_WATCH) => {
             keeper::on_timer(wparam.0);
         }
         WM_TIMER => switcher::on_timer(hwnd, wparam.0),

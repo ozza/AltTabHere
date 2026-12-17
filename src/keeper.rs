@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -27,6 +27,14 @@ pub const TIMER_RECHECK: usize = 11;
 const SETTLE_MS: u32 = 2000;
 /// Some apps put themselves back where they were a moment after they appear.
 const RECHECK_MS: u32 = 1000;
+/// How many times the settle timer reads the monitors again while one of them is only half
+/// back. A DisplayPort monitor waking from deep sleep can be listed without its device path.
+const SETTLE_RETRIES: u32 = 10;
+/// Ends the watch that follows putting windows back.
+pub const TIMER_WATCH: usize = 12;
+/// How long windows are watched after being put back. Windows can move a maximized window again
+/// a few seconds after a monitor comes back, following the monitor it was maximized on meanwhile.
+const WATCH_MS: u32 = 20000;
 
 fn target<'a>(exe: &str, rules: &[Rule], monitors: &'a [Monitor]) -> Option<&'a Monitor> {
     let rule = rules.iter().find(|r| r.exe == exe)?;
@@ -48,12 +56,14 @@ struct Settle {
     display: Option<u32>,
     /// The screen turning on at the lock screen is not a wake: Win+L must not move windows.
     locked: bool,
+    /// Reads in a row that came back with a monitor missing its path.
+    retries: u32,
 }
 
 impl Settle {
     fn new(mut set: Vec<String>) -> Self {
         set.sort();
-        Settle { last_set: set, display: None, locked: false }
+        Settle { last_set: set, display: None, locked: false, retries: 0 }
     }
 
     /// True when a monitor was connected or removed. Resolution or scale changes do not count,
@@ -65,6 +75,19 @@ impl Settle {
         let changed = now != self.last_set;
         self.last_set = now;
         changed && enabled
+    }
+
+    /// True when the monitors can be trusted and windows can be put back; false when the read
+    /// failed and the timer should wait for another one.
+    fn settled(&mut self, now: Option<Vec<String>>) -> bool {
+        let failed = now.as_ref().is_none_or(|n| n.is_empty() || n.iter().any(|p| p.is_empty()));
+        if failed && self.retries < SETTLE_RETRIES {
+            self.retries += 1;
+            return false;
+        }
+        self.retries = 0;
+        self.display_changed(now, false);
+        true
     }
 
     /// True when the screens turn back on after being off, outside the lock screen.
@@ -107,6 +130,9 @@ struct State {
     recheck: Vec<HWND>,
     /// Hidden windows a monitor change or wake could not move; moved when they are shown.
     due: HashSet<isize>,
+    /// Windows just put back, with the monitor they belong on, while the watch runs.
+    watched: HashMap<isize, HMONITOR>,
+    watch_hook: Option<HWINEVENTHOOK>,
 }
 
 thread_local! {
@@ -306,7 +332,68 @@ fn restore(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
     let seen = STATE.with_borrow(|s| s.as_ref()?.last_seen.get(&(hwnd.0 as isize)).cloned());
     if let Some(to) = desired(seen.as_deref(), &rule.monitor, monitors) {
         place_at(hwnd, to, monitors);
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.watched.insert(hwnd.0 as isize, to.handle);
+            }
+        });
     }
+}
+
+/// Watches the windows just put back for a while, so that a later move by Windows is undone.
+fn start_watch() {
+    STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return };
+        if s.watched.is_empty() || s.watch_hook.is_some() {
+            return;
+        }
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(on_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if !hook.is_invalid() {
+            s.watch_hook = Some(hook);
+            unsafe {
+                SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
+            }
+        }
+    });
+}
+
+fn stop_watch() {
+    STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return };
+        s.watched.clear();
+        if let Some(hook) = s.watch_hook.take() {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+                let _ = KillTimer(Some(s.window), TIMER_WATCH);
+            }
+        }
+    });
+}
+
+/// A watched window moved: if it left its monitor, put the windows back again shortly.
+fn on_moved(hwnd: HWND) {
+    if mouse_down() {
+        return;
+    }
+    let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    STATE.with_borrow(|s| {
+        let Some(s) = s else { return };
+        if s.watched.get(&(hwnd.0 as isize)).is_some_and(|&to| to != current) {
+            unsafe {
+                SetTimer(Some(s.window), TIMER_SETTLE, SETTLE_MS, None);
+            }
+        }
+    });
 }
 
 /// Notes the monitor of every window of a ruled app, or of `only`, while all monitors are there.
@@ -441,6 +528,8 @@ unsafe extern "system" fn on_event(
                 s.last_seen.remove(&(hwnd.0 as isize));
             }
         });
+    } else if event == EVENT_OBJECT_LOCATIONCHANGE {
+        on_moved(hwnd);
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if active() && GetAncestor(hwnd, GA_ROOT) == hwnd {
             note_positions(Some(hwnd));
@@ -471,6 +560,8 @@ pub fn start(window: HWND) {
         settle: Settle::new(set),
         recheck: Vec::new(),
         due: HashSet::new(),
+        watched: HashMap::new(),
+        watch_hook: None,
     }));
     refresh();
     // Apps that started before us at sign-in were never seen opening.
@@ -591,21 +682,30 @@ pub fn set_locked(locked: bool) {
 }
 
 pub fn on_timer(id: usize) {
+    if id == TIMER_WATCH {
+        stop_watch();
+        return;
+    }
     let now = monitors::read().map(|m| monitor_set(&m));
-    let recheck = STATE.with_borrow_mut(|s| {
+    let step = STATE.with_borrow_mut(|s| {
         let s = s.as_mut()?;
         unsafe {
             let _ = KillTimer(Some(s.window), id);
         }
         if id == TIMER_RECHECK {
-            return Some(std::mem::take(&mut s.recheck));
+            return Some(Some(std::mem::take(&mut s.recheck)));
         }
-        // The monitors have settled: remember them as they are now.
-        s.settle.display_changed(now, false);
-        None
+        if !s.settle.settled(now) {
+            // A monitor is only half back: read again shortly.
+            unsafe {
+                SetTimer(Some(s.window), TIMER_SETTLE, SETTLE_MS, None);
+            }
+            return None;
+        }
+        Some(None)
     });
-    match recheck {
-        Some(windows) => {
+    match step {
+        Some(Some(windows)) => {
             if !active() || mouse_down() {
                 return;
             }
@@ -618,7 +718,11 @@ pub fn on_timer(id: usize) {
                 }
             }
         }
-        None => apply_all(None, true),
+        Some(None) => {
+            apply_all(None, true);
+            start_watch();
+        }
+        None => {}
     }
 }
 
@@ -671,6 +775,20 @@ mod tests {
         // Its monitor is not back yet: the rule's monitor for now.
         assert_eq!(desired(Some("c"), "a", &monitors).unwrap().path, "a");
         assert!(desired(Some("c"), "d", &monitors).is_none());
+    }
+
+    #[test]
+    fn settle_waits_for_a_full_read() {
+        let mut settle = Settle::new(set(&["a", "b"]));
+        settle.display_changed(Some(set(&["b"])), true);
+        for _ in 0..SETTLE_RETRIES {
+            assert!(!settle.settled(Some(set(&["", "b"]))));
+        }
+        // Gives up waiting in the end and works with what is connected.
+        assert!(settle.settled(Some(set(&["", "b"]))));
+        assert!(!settle.settled(None));
+        assert!(settle.settled(Some(set(&["a", "b"]))));
+        assert_eq!(settle.last_set, set(&["a", "b"]));
     }
 
     #[test]
