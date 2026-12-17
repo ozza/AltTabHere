@@ -5,6 +5,7 @@ mod commands;
 mod desktop;
 mod hook;
 mod i18n;
+mod keeper;
 mod layout;
 mod menu_style;
 mod monitors;
@@ -20,6 +21,8 @@ use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
@@ -51,11 +54,20 @@ unsafe extern "system" fn window_proc(
         WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_UNLOCK => hook::reinstall(),
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             hook::reinstall();
+            keeper::on_resume();
+            return LRESULT(1);
+        }
+        WM_POWERBROADCAST if wparam.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+            if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 4 {
+                keeper::on_display_state(u32::from_le_bytes(*(setting.Data.as_ptr() as *const [u8; 4])));
+            }
             return LRESULT(1);
         }
         WM_DISPLAYCHANGE => {
             hook::ACTIVE.store(false, Ordering::Relaxed);
             switcher::cancel(hwnd);
+            keeper::on_display_change();
         }
         tray::MSG_TRAY => {
             if matches!(lparam.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) {
@@ -66,6 +78,7 @@ unsafe extern "system" fn window_proc(
         WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize => {}
         WM_MEASUREITEM if menu_style::measure(lparam) => return LRESULT(1),
         WM_DRAWITEM if menu_style::draw(lparam) => return LRESULT(1),
+        WM_TIMER if wparam.0 == keeper::TIMER_SETTLE => keeper::on_timer(),
         WM_TIMER => switcher::on_timer(hwnd, wparam.0),
         WM_PAINT => switcher::paint(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
@@ -127,6 +140,12 @@ fn main() -> Result<()> {
         tray::add(hwnd);
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         hook::start(hwnd);
+        keeper::start(hwnd);
+        let _ = RegisterPowerSettingNotification(
+            HANDLE(hwnd.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -42,7 +42,7 @@ fn ex_style(hwnd: HWND) -> WINDOW_EX_STYLE {
 }
 
 /// Hidden by DWM: suspended store apps and windows on other virtual desktops.
-fn is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok()
@@ -51,7 +51,7 @@ fn is_cloaked(hwnd: HWND) -> bool {
 }
 
 /// A window that can be shown in the list by itself.
-fn is_listable(hwnd: HWND) -> bool {
+pub(crate) fn is_listable(hwnd: HWND) -> bool {
     let style = ex_style(hwnd);
     let hidden_style = style.contains(WS_EX_TOOLWINDOW) || style.contains(WS_EX_NOACTIVATE);
     let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 };
