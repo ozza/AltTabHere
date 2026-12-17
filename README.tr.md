@@ -19,7 +19,8 @@ Birden fazla monitörde Windows 11'in Alt+Tab'ı bütün ekranlardaki pencereler
 Alt+Tab'ı bulunduğunuz sanal masaüstüyle sınırlayabilir, ama tek bir monitörle sınırlayamaz.
 (Alt)TabHere, Alt+Tab ekranının yerine geçer: yalnızca imlecin bulunduğu monitördeki pencereleri
 listeler ve listeyi o monitörde açar. İsterseniz Win+D de aynı şekilde çalışır: masaüstünü yalnızca
-imlecin bulunduğu monitörde gösterir, diğer ekranlara dokunmaz.
+imlecin bulunduğu monitörde gösterir, diğer ekranlara dokunmaz. Seçtiğiniz uygulamaları
+belirlediğiniz monitörde de tutabilir; böylece uykudan sonra diğer ekrana kaçmazlar.
 
 > [!NOTE]
 > **Bu proje "vibe coding" ile yapıldı.** Kod, bir yapay zekâ asistanıyla yazıldı. Program
@@ -38,6 +39,8 @@ imlecin bulunduğu monitörde gösterir, diğer ekranlara dokunmaz.
 - **Hafif:** yaklaşık 330 KB, Alt+Tab'a basana kadar hiçbir şey yapmaz
 - **Gizliliğe saygılı:** internete bağlanmaz, veri toplamaz
 - **İsteğe bağlı tek monitörde Win+D:** masaüstünü yalnızca imlecin bulunduğu monitörde gösterir
+- **Uygulamaları monitörde tutma:** seçtiğiniz uygulamaları açılınca, bir monitör takılıp
+  çıkarılınca ve uykudan sonra kendi monitörlerine geri koyar
 - **İngilizce ve Türkçe**
 
 ## Kurulum
@@ -74,6 +77,18 @@ seçeneğini açın: Win+D bundan sonra yalnızca imlecin bulunduğu monitördek
 aynı monitörde tekrar basınca geri getirir. Win+M Windows'ta kalır ve yine bütün pencereleri
 küçültür.
 
+**Uygulamaları monitörde tutma**, monitörlerden biri diğerinden geç uyandığında ve Windows bütün
+pencereleri önce uyanana taşıdığında işe yarar. Simgenin menüsündeki "Uygulamaları monitörde tut"
+altından bir uygulama için monitör seçin. Uygulama şu durumlarda o monitöre geri konur:
+
+- pencerelerinden biri açılınca,
+- bir monitör takılınca veya çıkarılınca,
+- uykudan veya ekran beklemesinden sonra.
+
+Üçü de aynı menüden ayrı ayrı kapatılabilir. Elle taşıdığınız bir pencere, bunlardan biri yeniden
+olana kadar bıraktığınız yerde kalır. Monitörler sıralarıyla değil modelleriyle tanınır; Windows
+ana monitörü değiştirse bile kural çalışmaya devam eder.
+
 ## Neden yönetici izni istiyor?
 
 Yönetici yetkili bir pencere öndeyken Windows, normal programların tuş vuruşlarını görmesine
@@ -93,6 +108,8 @@ izin vermez. Bu izin olmasa o durumda Windows'un kendi Alt+Tab ekranı açılır
 - Çok sayıda Mağaza uygulaması açıksa liste yavaş diskte geç görünebilir.
 - Yapışkan Tuşlar açıkken liste, Alt'a yeniden basana kadar ekranda kalabilir.
 - "Windows ile başlat", bilgisayar başına tek bir yönetici hesabını destekler.
+- "Uygulamaları monitörde tut", Microsoft Store uygulamalarını listelemez; hepsi aynı program
+  dosyasını kullandığı için birbirinden ayırt edilemezler.
 
 ## Kaldırma
 

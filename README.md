@@ -19,7 +19,8 @@ With two or more monitors, Windows 11 Alt+Tab lists the windows from every scree
 limit it to the current virtual desktop, but not to one monitor. (Alt)TabHere replaces the
 Alt+Tab screen with one that lists only the windows on the monitor your cursor is on, and opens
 it on that monitor. Optionally, Win+D works the same way: it shows the desktop only on the
-monitor under the cursor and leaves the other screens as they are.
+monitor under the cursor and leaves the other screens as they are. It can also keep chosen apps
+on the monitor you pick, so they stop jumping to the other screen after sleep.
 
 > [!NOTE]
 > **This project is vibe coded.** The code was written with an AI assistant. It runs with
@@ -38,6 +39,8 @@ monitor under the cursor and leaves the other screens as they are.
 - **Light**: a native program of about 330 KB that does nothing until you press Alt+Tab
 - **Private**: no network access and no data collection
 - **Optional Win+D for one monitor**: shows the desktop only on the monitor under the cursor
+- **Keep apps on a monitor**: puts chosen apps back on their monitor when they open, when a
+  monitor is connected or removed, and after sleep
 - **English and Turkish**
 
 ## Install
@@ -73,6 +76,18 @@ change the language or exit.
 Win+D then minimizes only the windows on the monitor under the cursor, and pressing it again on
 that monitor brings them back. Win+M stays with Windows and still minimizes everything.
 
+**Keep apps on a monitor** is useful when one monitor wakes up later than the other and Windows
+moves every window to the one that woke first. Under "Keep apps on a monitor" in the icon's menu,
+pick a monitor for an app. The app is put back on that monitor:
+
+- when one of its windows opens,
+- when a monitor is connected or removed,
+- after sleep or screen standby.
+
+Each of the three can be turned off in the same menu. A window you move by hand stays where you
+put it until one of these happens again. Monitors are known by their model, not by their order,
+so a rule keeps working when Windows changes which monitor is the main one.
+
 ## Why administrator rights?
 
 Windows does not let a normal program see key presses while an administrator window is in
@@ -92,6 +107,7 @@ front. Without these rights, Alt+Tab would go back to the Windows one in that ca
 - With many Store apps open, the list can appear late on a slow disk.
 - With Sticky Keys, the list may stay open until you press Alt again.
 - "Start with Windows" supports one administrator account per PC.
+- "Keep apps on a monitor" does not list Store apps, because they all share one program file.
 
 ## Uninstall
 
