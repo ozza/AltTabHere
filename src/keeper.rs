@@ -159,8 +159,23 @@ fn move_to(hwnd: HWND, from: &Monitor, to: &Monitor) {
             placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
             if IsIconic(hwnd).as_bool() {
                 placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                let _ = SetWindowPlacement(hwnd, &placement);
+                return;
             }
+            // A maximized window keeps its place when only its restore position changes, so it
+            // is also moved over the target work area, with the same frame overhang as now.
             let _ = SetWindowPlacement(hwnd, &placement);
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok() {
+                let (w, f) = (to.work, from.work);
+                let moved = RECT {
+                    left: w.left + rect.left - f.left,
+                    top: w.top + rect.top - f.top,
+                    right: w.right + rect.right - f.right,
+                    bottom: w.bottom + rect.bottom - f.bottom,
+                };
+                set_rect(hwnd, moved);
+            }
             return;
         }
         let mut rect = RECT::default();
@@ -168,13 +183,19 @@ fn move_to(hwnd: HWND, from: &Monitor, to: &Monitor) {
             return;
         }
         let moved = if covers(rect, from.area) { to.area } else { moved_rect(rect, from.work, to.work) };
+        set_rect(hwnd, moved);
+    }
+}
+
+fn set_rect(hwnd: HWND, rect: RECT) {
+    unsafe {
         let _ = SetWindowPos(
             hwnd,
             None,
-            moved.left,
-            moved.top,
-            moved.right - moved.left,
-            moved.bottom - moved.top,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
     }

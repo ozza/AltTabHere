@@ -1,7 +1,7 @@
 //! Notification area icon and its menu.
 
 use crate::i18n::{self, tr};
-use crate::{autostart, hook, menu_style, settings};
+use crate::{autostart, hook, keeper, menu_style, monitors, settings};
 use std::sync::atomic::Ordering;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
@@ -14,7 +14,15 @@ const CMD_ENABLED: u32 = 1;
 const CMD_AUTOSTART: u32 = 2;
 const CMD_EXIT: u32 = 3;
 const CMD_DESKTOP: u32 = 4;
+const CMD_PLACE_OPEN: u32 = 5;
+const CMD_PLACE_DISPLAY: u32 = 6;
+const CMD_PLACE_WAKE: u32 = 7;
 const CMD_LANGUAGE: u32 = 100;
+/// `CMD_RULE + app * RULE_STRIDE + choice`: choice 0 is "Any monitor", n is the n-th connected
+/// monitor, and `NOT_CONNECTED` is a rule's monitor that is missing now.
+const CMD_RULE: u32 = 1000;
+const RULE_STRIDE: u32 = 16;
+const NOT_CONNECTED: u32 = RULE_STRIDE - 1;
 
 /// Two overlapping windows, drawn in code so no icon file is needed.
 fn app_icon() -> HICON {
@@ -77,6 +85,14 @@ pub fn show_menu(hwnd: HWND) {
     let enabled = hook::ENABLED.load(Ordering::Relaxed);
     let starts_with_windows = autostart::is_enabled();
     let autostart_unavailable = !starts_with_windows && !autostart::is_allowed();
+    let rules = settings::rules();
+    // At most one entry per connected monitor fits in a choice's id range.
+    let limit = NOT_CONNECTED as usize - 1;
+    let screens: Vec<_> = monitors::connected().into_iter().take(limit).collect();
+    let mut apps: Vec<String> = keeper::app_windows().into_iter().map(|(_, exe)| exe).collect();
+    apps.extend(rules.iter().map(|r| r.exe.clone()));
+    apps.sort();
+    apps.dedup();
     unsafe {
         let (Ok(menu), Ok(languages)) = (CreatePopupMenu(), CreatePopupMenu()) else { return };
         let mut point = POINT::default();
@@ -90,6 +106,41 @@ pub fn show_menu(hwnd: HWND) {
         item(menu, CMD_ENABLED as usize, tr("enabled"), enabled, false, None);
         let desktop = hook::DESKTOP.load(Ordering::Relaxed);
         item(menu, CMD_DESKTOP as usize, tr("desktop"), desktop, false, None);
+        let Ok(keep) = CreatePopupMenu() else { return };
+        let options = [
+            (CMD_PLACE_OPEN, "place_open", settings::place_on_open()),
+            (CMD_PLACE_DISPLAY, "place_display", settings::place_on_display_change()),
+            (CMD_PLACE_WAKE, "place_wake", settings::place_on_wake()),
+        ];
+        for (id, key, on) in options {
+            item(keep, id as usize, tr(key), on, false, None);
+        }
+        let _ = AppendMenuW(keep, MF_SEPARATOR, 0, PCWSTR::null());
+        if apps.is_empty() {
+            item(keep, 0, tr("no_apps"), false, true, None);
+        }
+        for (a, exe) in apps.iter().enumerate() {
+            let Ok(choices) = CreatePopupMenu() else { continue };
+            let base = (CMD_RULE + a as u32 * RULE_STRIDE) as usize;
+            let rule = rules.iter().find(|r| &r.exe == exe);
+            item(choices, base, tr("any_monitor"), rule.is_none(), false, None);
+            for (m, monitor) in screens.iter().enumerate() {
+                let mut label = monitor.label.clone();
+                if monitor.primary {
+                    label = format!("{label} {}", tr("main_monitor"));
+                }
+                let chosen = rule.is_some_and(|r| r.monitor == monitor.path);
+                item(choices, base + 1 + m, &label, chosen, false, None);
+            }
+            if let Some(r) = rule.filter(|r| !screens.iter().any(|m| m.path == r.monitor)) {
+                let label = format!("{} {}", tr("not_connected"), r.label);
+                item(choices, base + NOT_CONNECTED as usize, &label, true, false, None);
+            }
+            menu_style::set_background(choices);
+            item(keep, 0, exe.strip_suffix(".exe").unwrap_or(exe), false, false, Some(choices));
+        }
+        menu_style::set_background(keep);
+        item(menu, 0, tr("keep_apps"), false, false, Some(keep));
         let id = CMD_AUTOSTART as usize;
         item(menu, id, tr("autostart"), starts_with_windows, autostart_unavailable, None);
         item(menu, 0, tr("language"), false, false, Some(languages));
@@ -130,8 +181,29 @@ pub fn show_menu(hwnd: HWND) {
                     show_error(hwnd, "autostart_failed");
                 }
             }
+            CMD_PLACE_OPEN => {
+                settings::set_place_on_open(!settings::place_on_open());
+                keeper::refresh();
+            }
+            CMD_PLACE_DISPLAY => {
+                settings::set_place_on_display_change(!settings::place_on_display_change());
+            }
+            CMD_PLACE_WAKE => settings::set_place_on_wake(!settings::place_on_wake()),
             CMD_EXIT => {
                 let _ = DestroyWindow(hwnd);
+            }
+            id if id >= CMD_RULE => {
+                let (app, choice) = ((id - CMD_RULE) / RULE_STRIDE, (id - CMD_RULE) % RULE_STRIDE);
+                let Some(exe) = apps.get(app as usize) else { return };
+                if choice == NOT_CONNECTED {
+                    return;
+                }
+                let screen = (choice as usize).checked_sub(1).and_then(|m| screens.get(m));
+                settings::set_rule(exe, screen.map(|m| (m.path.as_str(), m.label.as_str())));
+                keeper::refresh();
+                if screen.is_some() {
+                    keeper::apply_all(Some(exe));
+                }
             }
             id => {
                 i18n::set_current(id - CMD_LANGUAGE);

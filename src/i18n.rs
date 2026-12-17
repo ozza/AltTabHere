@@ -64,6 +64,19 @@ mod tests {
     }
 
     #[test]
+    fn keep_apps_menu_is_translated() {
+        let keys = [
+            "keep_apps", "place_open", "place_display", "place_wake", "any_monitor",
+            "main_monitor", "not_connected", "no_apps",
+        ];
+        for locale in &LOCALES {
+            for key in keys {
+                assert!(lookup(locale.text, key).is_some(), "{} {key}", locale.name);
+            }
+        }
+    }
+
+    #[test]
     fn default_language_is_english() {
         assert_eq!(tr("exit"), "Exit");
     }
