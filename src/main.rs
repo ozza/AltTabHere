@@ -7,6 +7,7 @@ mod hook;
 mod i18n;
 mod layout;
 mod menu_style;
+mod monitors;
 mod placement;
 mod settings;
 mod switcher;
