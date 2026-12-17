@@ -1,6 +1,7 @@
 //! Settings stored in the registry for the current user.
 
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::ERROR_MORE_DATA;
 use windows::Win32::System::Registry::*;
 
 const APP_KEY: PCWSTR = w!(r"Software\AltTabHere");
@@ -92,6 +93,7 @@ pub fn set_place_on_wake(on: bool) {
     write_number(PLACE_ON_WAKE, on as u32);
 }
 
+#[derive(Clone)]
 pub struct Rule {
     /// Lowercase exe file name, such as `code.exe`.
     pub exe: String,
@@ -102,8 +104,9 @@ pub struct Rule {
 }
 
 fn parse_rule(exe: &str, value: &str) -> Option<Rule> {
-    let (monitor, label) = value.rsplit_once('|')?;
-    Some(Rule { exe: exe.to_string(), monitor: monitor.to_string(), label: label.to_string() })
+    // Device paths never contain '|', but a monitor's name might.
+    let (monitor, label) = value.split_once('|')?;
+    Some(Rule { exe: exe.to_lowercase(), monitor: monitor.to_string(), label: label.to_string() })
 }
 
 pub fn rules() -> Vec<Rule> {
@@ -128,6 +131,10 @@ pub fn rules() -> Vec<Rule> {
                 Some(data.as_mut_ptr() as *mut u8),
                 Some(&mut data_size),
             );
+            // One value too long for the buffer must not hide the rules after it.
+            if result == ERROR_MORE_DATA {
+                continue;
+            }
             if result.is_err() {
                 break;
             }
@@ -185,5 +192,13 @@ mod tests {
         assert_eq!(rule.monitor, r"\\?\display#del40f7#1");
         assert_eq!(rule.label, "DELL U2720Q");
         assert!(parse_rule("code.exe", "no separator").is_none());
+    }
+
+    #[test]
+    fn rule_label_may_contain_separator() {
+        let rule = parse_rule("Code.EXE", r"\\?\display#x#1|Dell | Left").unwrap();
+        assert_eq!(rule.exe, "code.exe");
+        assert_eq!(rule.monitor, r"\\?\display#x#1");
+        assert_eq!(rule.label, "Dell | Left");
     }
 }

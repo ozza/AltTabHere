@@ -36,7 +36,7 @@ belirlediğiniz monitörde de tutabilir; böylece uykudan sonra diğer ekrana ka
 - **Canlı önizleme:** görüntüleri Windows'un kendisi çizer
 - **Temanıza uyar:** açık veya koyu mod ve vurgu rengi
 - **Yönetici pencerelerinde de çalışır:** örneğin Görev Yöneticisi
-- **Hafif:** yaklaşık 330 KB, Alt+Tab'a basana kadar hiçbir şey yapmaz
+- **Hafif:** yaklaşık 380 KB, kullanmadığınız sürece işlemci harcamaz
 - **Gizliliğe saygılı:** internete bağlanmaz, veri toplamaz
 - **İsteğe bağlı tek monitörde Win+D:** masaüstünü yalnızca imlecin bulunduğu monitörde gösterir
 - **Uygulamaları monitörde tutma:** seçtiğiniz uygulamaları açılınca, bir monitör takılıp
@@ -85,8 +85,9 @@ altından bir uygulama için monitör seçin. Uygulama şu durumlarda o monitör
 - bir monitör takılınca veya çıkarılınca,
 - uykudan veya ekran beklemesinden sonra.
 
-Üçü de aynı menüden ayrı ayrı kapatılabilir. Elle taşıdığınız bir pencere, bunlardan biri yeniden
-olana kadar bıraktığınız yerde kalır. Monitörler sıralarıyla değil modelleriyle tanınır; Windows
+Üçü de aynı menüden ayrı ayrı kapatılabilir. Bir kural, uygulamanın bütün pencereleri için
+geçerlidir. Elle taşıdığınız bir pencere ise bunlardan biri yeniden olana kadar bıraktığınız yerde
+kalır. Monitörler sıralarıyla değil, monitörün kendisi ve bağlı olduğu girişle tanınır; Windows
 ana monitörü değiştirse bile kural çalışmaya devam eder.
 
 ## Neden yönetici izni istiyor?
@@ -108,8 +109,11 @@ izin vermez. Bu izin olmasa o durumda Windows'un kendi Alt+Tab ekranı açılır
 - Çok sayıda Mağaza uygulaması açıksa liste yavaş diskte geç görünebilir.
 - Yapışkan Tuşlar açıkken liste, Alt'a yeniden basana kadar ekranda kalabilir.
 - "Windows ile başlat", bilgisayar başına tek bir yönetici hesabını destekler.
-- "Uygulamaları monitörde tut", Microsoft Store uygulamalarını listelemez; hepsi aynı program
-  dosyasını kullandığı için birbirinden ayırt edilemezler.
+- "Uygulamaları monitörde tut", Ayarlar veya Hesap Makinesi gibi ortak bir taşıyıcı içinde çalışan
+  Microsoft Store uygulamalarıyla çalışmaz; bu uygulamalar birbirinden ayırt edilemez.
+- "Uygulamaları monitörde tut", başka sanal masaüstlerindeki pencereleri taşımaz.
+- Bazı uygulamalar pencerelerini yardımcı bir programdan açar; örneğin Steam, `steamwebhelper`
+  üzerinden. Menüde, uygulamanın penceresi açıkken görünen adı seçin.
 
 ## Kaldırma
 

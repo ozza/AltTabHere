@@ -3,7 +3,7 @@
 
 use windows::core::BOOL;
 use windows::Win32::Devices::Display::*;
-use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
@@ -23,29 +23,40 @@ fn wide(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
+/// Active display paths. The setup can change between the two calls, so it is asked again.
+fn active_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    let flags = QDC_ONLY_ACTIVE_PATHS;
+    for _ in 0..3 {
+        unsafe {
+            let (mut path_count, mut mode_count) = (0u32, 0u32);
+            GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count).ok().ok()?;
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+            let result = QueryDisplayConfig(
+                flags,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            );
+            if result == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            result.ok().ok()?;
+            paths.truncate(path_count as usize);
+            return Some(paths);
+        }
+    }
+    None
+}
+
 /// GDI device name (like `\\.\DISPLAY1`), mapped to the monitor's path and label.
-fn names() -> Vec<(String, String, String)> {
+fn names() -> Option<Vec<(String, String, String)>> {
     let mut names = Vec::new();
+    let paths = active_paths()?;
     unsafe {
-        let (mut path_count, mut mode_count) = (0u32, 0u32);
-        let flags = QDC_ONLY_ACTIVE_PATHS;
-        if GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count).is_err() {
-            return names;
-        }
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-        let result = QueryDisplayConfig(
-            flags,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        );
-        if result.is_err() {
-            return names;
-        }
-        for path in &paths[..path_count as usize] {
+        for path in &paths {
             let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
             source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
             source.header.size = size_of_val(&source) as u32;
@@ -70,7 +81,7 @@ fn names() -> Vec<(String, String, String)> {
             names.push((gdi, device, label));
         }
     }
-    names
+    Some(names)
 }
 
 unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
@@ -83,15 +94,17 @@ unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: 
     true.into()
 }
 
-pub fn connected() -> Vec<Monitor> {
+/// The connected monitors, or None when they could not all be read, which happens while the
+/// display setup is changing.
+pub fn read() -> Option<Vec<Monitor>> {
     let mut found: Vec<(HMONITOR, MONITORINFOEXW)> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut found as *mut _ as isize));
     }
-    let names = names();
-    found
+    let names = names()?;
+    let monitors: Option<Vec<Monitor>> = found
         .into_iter()
-        .filter_map(|(handle, info)| {
+        .map(|(handle, info)| {
             let gdi = wide(&info.szDevice);
             let (_, path, label) = names.iter().find(|(g, ..)| *g == gdi)?;
             Some(Monitor {
@@ -103,5 +116,11 @@ pub fn connected() -> Vec<Monitor> {
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
             })
         })
-        .collect()
+        .collect();
+    monitors.filter(|m| !m.is_empty())
+}
+
+/// The monitors that could be read; empty while the display setup is changing.
+pub fn connected() -> Vec<Monitor> {
+    read().unwrap_or_default()
 }

@@ -51,7 +51,11 @@ unsafe extern "system" fn window_proc(
             tray::show_error(hwnd, "hook_failed");
             let _ = DestroyWindow(hwnd);
         }
-        WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_UNLOCK => hook::reinstall(),
+        WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_LOCK => keeper::set_locked(true),
+        WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_UNLOCK => {
+            hook::reinstall();
+            keeper::set_locked(false);
+        }
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             hook::reinstall();
             keeper::on_resume();
@@ -78,7 +82,9 @@ unsafe extern "system" fn window_proc(
         WM_SYSCOMMAND if wparam.0 & 0xFFF0 == SC_CLOSE as usize => {}
         WM_MEASUREITEM if menu_style::measure(lparam) => return LRESULT(1),
         WM_DRAWITEM if menu_style::draw(lparam) => return LRESULT(1),
-        WM_TIMER if wparam.0 == keeper::TIMER_SETTLE => keeper::on_timer(),
+        WM_TIMER if matches!(wparam.0, keeper::TIMER_SETTLE | keeper::TIMER_RECHECK) => {
+            keeper::on_timer(wparam.0);
+        }
         WM_TIMER => switcher::on_timer(hwnd, wparam.0),
         WM_PAINT => switcher::paint(hwnd),
         WM_ERASEBKGND => return LRESULT(1),

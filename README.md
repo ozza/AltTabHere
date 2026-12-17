@@ -36,7 +36,7 @@ on the monitor you pick, so they stop jumping to the other screen after sleep.
 - **Live previews**, drawn by Windows itself
 - **Follows your theme**: light or dark mode and accent color
 - **Works over administrator windows** such as Task Manager
-- **Light**: a native program of about 330 KB that does nothing until you press Alt+Tab
+- **Light**: a native program of about 380 KB that uses no CPU while you are not using it
 - **Private**: no network access and no data collection
 - **Optional Win+D for one monitor**: shows the desktop only on the monitor under the cursor
 - **Keep apps on a monitor**: puts chosen apps back on their monitor when they open, when a
@@ -84,9 +84,10 @@ pick a monitor for an app. The app is put back on that monitor:
 - when a monitor is connected or removed,
 - after sleep or screen standby.
 
-Each of the three can be turned off in the same menu. A window you move by hand stays where you
-put it until one of these happens again. Monitors are known by their model, not by their order,
-so a rule keeps working when Windows changes which monitor is the main one.
+Each of the three can be turned off in the same menu. A rule covers every window of the app, and
+a window you move by hand stays where you put it until one of these happens again. Monitors are
+recognized by the monitor itself and the port it uses, not by their order, so a rule keeps
+working when Windows changes which monitor is the main one.
 
 ## Why administrator rights?
 
@@ -107,7 +108,11 @@ front. Without these rights, Alt+Tab would go back to the Windows one in that ca
 - With many Store apps open, the list can appear late on a slow disk.
 - With Sticky Keys, the list may stay open until you press Alt again.
 - "Start with Windows" supports one administrator account per PC.
-- "Keep apps on a monitor" does not list Store apps, because they all share one program file.
+- "Keep apps on a monitor" does not work with Store apps that run inside one shared host, such as
+  Settings or Calculator, because they cannot be told apart.
+- "Keep apps on a monitor" does not move windows on other virtual desktops.
+- Some apps show their windows from a helper program, for example Steam from `steamwebhelper`.
+  Pick the name that appears in the menu while the app's window is open.
 
 ## Uninstall
 

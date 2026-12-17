@@ -24,6 +24,12 @@ const CMD_RULE: u32 = 1000;
 const RULE_STRIDE: u32 = 16;
 const NOT_CONNECTED: u32 = RULE_STRIDE - 1;
 
+/// The app index and the choice of a rule command.
+fn rule_choice(id: u32) -> Option<(usize, u32)> {
+    let offset = id.checked_sub(CMD_RULE)?;
+    Some(((offset / RULE_STRIDE) as usize, offset % RULE_STRIDE))
+}
+
 /// Two overlapping windows, drawn in code so no icon file is needed.
 fn app_icon() -> HICON {
     const N: usize = 32;
@@ -165,6 +171,7 @@ pub fn show_menu(hwnd: HWND) {
             CMD_ENABLED => {
                 hook::ENABLED.store(!enabled, Ordering::Relaxed);
                 settings::set_enabled(!enabled);
+                keeper::refresh();
             }
             CMD_DESKTOP => {
                 let on = !hook::DESKTOP.load(Ordering::Relaxed);
@@ -192,9 +199,9 @@ pub fn show_menu(hwnd: HWND) {
             CMD_EXIT => {
                 let _ = DestroyWindow(hwnd);
             }
-            id if id >= CMD_RULE => {
-                let (app, choice) = ((id - CMD_RULE) / RULE_STRIDE, (id - CMD_RULE) % RULE_STRIDE);
-                let Some(exe) = apps.get(app as usize) else { return };
+            id if rule_choice(id).is_some() => {
+                let Some((app, choice)) = rule_choice(id) else { return };
+                let Some(exe) = apps.get(app) else { return };
                 if choice == NOT_CONNECTED {
                     return;
                 }
@@ -212,5 +219,18 @@ pub fn show_menu(hwnd: HWND) {
                 add(hwnd); // refreshes the tooltip
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_command_decodes_app_and_choice() {
+        assert_eq!(rule_choice(CMD_RULE), Some((0, 0)));
+        assert_eq!(rule_choice(CMD_RULE + 2 * RULE_STRIDE + 1), Some((2, 1)));
+        assert_eq!(rule_choice(CMD_RULE + RULE_STRIDE + NOT_CONNECTED), Some((1, NOT_CONNECTED)));
+        assert_eq!(rule_choice(CMD_LANGUAGE + 1), None);
     }
 }

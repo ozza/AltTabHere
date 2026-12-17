@@ -1,12 +1,14 @@
 //! Puts the windows of apps with a monitor rule back on their monitor: when a window first opens,
 //! when a monitor is connected or removed, and after sleep or screen standby.
 
+use crate::hook;
 use crate::monitors::{self, Monitor};
 use crate::placement::{covers, moved_rect};
 use crate::settings::{self, Rule};
 use crate::window_list;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
@@ -14,12 +16,16 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Shares the switcher's window; the switcher treats ids it does not know as its own.
 pub const TIMER_SETTLE: usize = 10;
+pub const TIMER_RECHECK: usize = 11;
 /// Monitors come and go several times while waking up; act once they have been quiet this long.
 const SETTLE_MS: u32 = 2000;
+/// Some apps put themselves back where they were a moment after they appear.
+const RECHECK_MS: u32 = 1000;
 
 fn target<'a>(exe: &str, rules: &[Rule], monitors: &'a [Monitor]) -> Option<&'a Monitor> {
     let rule = rules.iter().find(|r| r.exe == exe)?;
@@ -32,35 +38,43 @@ struct Settle {
     last_set: Vec<String>,
     /// Last console display state: 0 off, 1 on, 2 dimmed. None until Windows first reports it.
     display: Option<u32>,
+    /// The screen turning on at the lock screen is not a wake: Win+L must not move windows.
+    locked: bool,
 }
 
 impl Settle {
     fn new(mut set: Vec<String>) -> Self {
         set.sort();
-        Settle { last_set: set, display: None }
+        Settle { last_set: set, display: None, locked: false }
     }
 
-    /// True when a monitor was connected or removed. Resolution or scale changes do not count.
-    fn display_changed(&mut self, mut now: Vec<String>, enabled: bool) -> bool {
+    /// True when a monitor was connected or removed. Resolution or scale changes do not count,
+    /// and neither does a read that failed while the display setup was changing.
+    fn display_changed(&mut self, now: Option<Vec<String>>, enabled: bool) -> bool {
+        let Some(mut now) = now.filter(|n| !n.is_empty()) else { return false };
         now.sort();
         let changed = now != self.last_set;
         self.last_set = now;
         changed && enabled
     }
 
-    /// True when the screens turn back on after being off.
+    /// True when the screens turn back on after being off, outside the lock screen.
     fn display_state(&mut self, state: u32, enabled: bool) -> bool {
-        let woke = self.display == Some(0) && state == 1;
+        let woke = self.display == Some(0) && state == 1 && !self.locked;
         self.display = Some(state);
         woke && enabled
     }
 }
 
-/// Windows already placed once, so coming back from the tray does not count as opening.
+/// Windows already seen once, so coming back from the tray does not count as opening.
 #[derive(Default)]
 struct Handled(HashSet<isize>);
 
 impl Handled {
+    fn is_known(&self, hwnd: isize) -> bool {
+        self.0.contains(&hwnd)
+    }
+
     fn first_show(&mut self, hwnd: isize) -> bool {
         self.0.insert(hwnd)
     }
@@ -73,12 +87,26 @@ impl Handled {
 struct State {
     window: HWND,
     hook: Option<HWINEVENTHOOK>,
+    rules: Vec<Rule>,
     handled: Handled,
     settle: Settle,
+    /// Windows that opened in the last second, checked once more.
+    recheck: Vec<HWND>,
+    /// Hidden windows a monitor change or wake could not move; moved when they are shown.
+    due: HashSet<isize>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+/// The tray switch turns the whole program off, this included.
+fn active() -> bool {
+    hook::ENABLED.load(Ordering::Relaxed)
+}
+
+fn rules() -> Vec<Rule> {
+    STATE.with_borrow(|s| s.as_ref().map(|s| s.rules.clone()).unwrap_or_default())
 }
 
 fn monitor_set(monitors: &[Monitor]) -> Vec<String> {
@@ -108,13 +136,19 @@ pub fn exe_name(hwnd: HWND) -> Option<String> {
     }
 }
 
+fn is_unowned(hwnd: HWND) -> bool {
+    unsafe { GetWindow(hwnd, GW_OWNER).unwrap_or_default().is_invalid() }
+}
+
 /// A main window of an app, the kind that rules apply to. Dialogs follow their owner.
 pub fn is_app_window(hwnd: HWND) -> bool {
-    unsafe {
-        GetWindow(hwnd, GW_OWNER).unwrap_or_default().is_invalid()
-            && window_list::is_listable(hwnd)
-            && !window_list::is_cloaked(hwnd)
-    }
+    is_unowned(hwnd) && window_list::is_listable(hwnd) && !window_list::is_cloaked(hwnd)
+}
+
+/// The user is dragging, for example a tab out of a browser; the new window goes where they drop it.
+fn mouse_down() -> bool {
+    let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(button.0 as i32) < 0 }
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -131,13 +165,24 @@ fn top_level_windows() -> Vec<HWND> {
     found
 }
 
-/// App windows that are open now, with their exe names.
-pub fn app_windows() -> Vec<(HWND, String)> {
+/// Unowned top-level windows that pass `keep`, with their exe names, looked up once per process.
+fn windows_with_exe(keep: impl Fn(HWND) -> bool) -> Vec<(HWND, String)> {
+    let mut exes: HashMap<u32, Option<String>> = HashMap::new();
     top_level_windows()
         .into_iter()
-        .filter(|&h| is_app_window(h))
-        .filter_map(|h| Some((h, exe_name(h)?)))
+        .filter(|&h| is_unowned(h) && keep(h))
+        .filter_map(|h| {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            let exe = exes.entry(pid).or_insert_with(|| exe_name(h)).clone()?;
+            Some((h, exe))
+        })
         .collect()
+}
+
+/// App windows that are open now, with their exe names.
+pub fn app_windows() -> Vec<(HWND, String)> {
+    windows_with_exe(is_app_window)
 }
 
 fn move_to(hwnd: HWND, from: &Monitor, to: &Monitor) {
@@ -162,9 +207,11 @@ fn move_to(hwnd: HWND, from: &Monitor, to: &Monitor) {
                 let _ = SetWindowPlacement(hwnd, &placement);
                 return;
             }
+            // Keeps the maximized state without bringing the window to the front.
+            placement.showCmd = SW_SHOWNA.0 as u32;
+            let _ = SetWindowPlacement(hwnd, &placement);
             // A maximized window keeps its place when only its restore position changes, so it
             // is also moved over the target work area, with the same frame overhang as now.
-            let _ = SetWindowPlacement(hwnd, &placement);
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_ok() {
                 let (w, f) = (to.work, from.work);
@@ -229,15 +276,71 @@ fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
 
 /// Puts every window of the apps with a rule on its monitor; only `exe`'s windows if given.
 pub fn apply_all(exe: Option<&str>) {
-    let rules = settings::rules();
-    if rules.is_empty() {
+    let rules = rules();
+    if rules.is_empty() || !active() {
         return;
     }
     let monitors = monitors::connected();
-    for (hwnd, name) in app_windows() {
-        if exe.is_none_or(|e| e == name) {
-            place(hwnd, &name, &rules, &monitors);
+    let mut hidden = Vec::new();
+    let has_rule = |name: &String| rules.iter().any(|r| &r.exe == name);
+    for (hwnd, name) in windows_with_exe(|_| true) {
+        if !has_rule(&name) || exe.is_some_and(|e| e != name) {
+            continue;
         }
+        if is_app_window(hwnd) {
+            place(hwnd, &name, &rules, &monitors);
+        } else if unsafe { !IsWindowVisible(hwnd).as_bool() } {
+            hidden.push(hwnd.0 as isize);
+        }
+    }
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.due.extend(hidden);
+        }
+    });
+}
+
+fn on_show(hwnd: HWND) {
+    unsafe {
+        if GetAncestor(hwnd, GA_ROOT) != hwnd || !is_unowned(hwnd) {
+            return;
+        }
+    }
+    let key = hwnd.0 as isize;
+    let (known, due) = STATE.with_borrow_mut(|s| match s {
+        Some(s) if s.handled.is_known(key) => (true, s.due.remove(&key)),
+        _ => (false, false),
+    });
+    if known && !due {
+        return;
+    }
+    let Some(exe) = exe_name(hwnd) else { return };
+    let rules = rules();
+    if !rules.iter().any(|r| r.exe == exe) {
+        return;
+    }
+    // Recorded before the checks below, so a window that opens untitled or cloaked does not
+    // count as opening later, when it comes back from the tray.
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.handled.first_show(key);
+        }
+    });
+    if mouse_down() {
+        return;
+    }
+    if is_app_window(hwnd) {
+        place(hwnd, &exe, &rules, &monitors::connected());
+    }
+    if !known {
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.recheck.push(hwnd);
+                unsafe {
+                    SetTimer(Some(s.window), TIMER_RECHECK, RECHECK_MS, None);
+                }
+            }
+        });
     }
 }
 
@@ -257,54 +360,47 @@ unsafe extern "system" fn on_event(
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
                 s.handled.destroyed(hwnd.0 as isize);
+                s.due.remove(&(hwnd.0 as isize));
             }
         });
-        return;
+    } else if active() {
+        on_show(hwnd);
     }
-    if GetAncestor(hwnd, GA_ROOT) != hwnd || !is_app_window(hwnd) {
-        return;
-    }
-    let known = STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.handled.0.contains(&(hwnd.0 as isize))));
-    if known {
-        return;
-    }
-    let Some(exe) = exe_name(hwnd) else { return };
-    let rules = settings::rules();
-    if !rules.iter().any(|r| r.exe == exe) {
-        return;
-    }
-    STATE.with_borrow_mut(|s| {
-        if let Some(s) = s {
-            s.handled.first_show(hwnd.0 as isize);
-        }
-    });
-    place(hwnd, &exe, &rules, &monitors::connected());
 }
 
 /// Every window of an app with a rule, visible or hidden in the tray, counts as already open.
-fn seed(handled: &mut Handled) {
-    handled.0.clear();
-    let rules = settings::rules();
-    let mut exes: HashMap<u32, Option<String>> = HashMap::new();
-    for hwnd in top_level_windows() {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        let exe = exes.entry(pid).or_insert_with(|| exe_name(hwnd));
-        if exe.as_ref().is_some_and(|e| rules.iter().any(|r| &r.exe == e)) {
+fn seed(handled: &mut Handled, rules: &[Rule]) {
+    for (hwnd, exe) in windows_with_exe(|_| true) {
+        if rules.iter().any(|r| r.exe == exe) {
             handled.first_show(hwnd.0 as isize);
         }
     }
 }
 
 pub fn start(window: HWND) {
-    let settle = Settle::new(monitor_set(&monitors::connected()));
-    STATE.set(Some(State { window, hook: None, handled: Handled::default(), settle }));
+    let set = monitors::read().map(|m| monitor_set(&m)).unwrap_or_default();
+    STATE.set(Some(State {
+        window,
+        hook: None,
+        rules: Vec::new(),
+        handled: Handled::default(),
+        settle: Settle::new(set),
+        recheck: Vec::new(),
+        due: HashSet::new(),
+    }));
     refresh();
+    // Apps that started before us at sign-in were never seen opening.
+    if active() && settings::place_on_open() && !rules().is_empty() {
+        unsafe {
+            SetTimer(Some(window), TIMER_SETTLE, SETTLE_MS, None);
+        }
+    }
 }
 
-/// Hooks window events only while there is a rule to apply when a window opens.
+/// Reloads the rules, and hooks window events only while a rule applies when a window opens.
 pub fn refresh() {
-    let wanted = settings::place_on_open() && !settings::rules().is_empty();
+    let rules = settings::rules();
+    let wanted = active() && settings::place_on_open() && !rules.is_empty();
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
         if let Some(hook) = s.hook.take() {
@@ -313,8 +409,10 @@ pub fn refresh() {
             }
         }
         s.handled.0.clear();
+        s.due.clear();
+        s.recheck.clear();
         if wanted {
-            seed(&mut s.handled);
+            seed(&mut s.handled, &rules);
             let hook = unsafe {
                 SetWinEventHook(
                     EVENT_OBJECT_DESTROY,
@@ -328,6 +426,7 @@ pub fn refresh() {
             };
             s.hook = (!hook.is_invalid()).then_some(hook);
         }
+        s.rules = rules;
     });
 }
 
@@ -338,8 +437,8 @@ fn start_settle_timer(s: &State) {
 }
 
 pub fn on_display_change() {
-    let now = monitor_set(&monitors::connected());
-    let enabled = settings::place_on_display_change();
+    let now = monitors::read().map(|m| monitor_set(&m));
+    let enabled = active() && settings::place_on_display_change();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
             if s.settle.display_changed(now, enabled) {
@@ -351,7 +450,7 @@ pub fn on_display_change() {
 
 /// After the PC resumes from sleep.
 pub fn on_resume() {
-    if !settings::place_on_wake() {
+    if !active() || !settings::place_on_wake() {
         return;
     }
     STATE.with_borrow(|s| {
@@ -363,7 +462,7 @@ pub fn on_resume() {
 
 /// The console display turned off (0), on (1) or dimmed (2).
 pub fn on_display_state(state: u32) {
-    let enabled = settings::place_on_wake();
+    let enabled = active() && settings::place_on_wake();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
             if s.settle.display_state(state, enabled) {
@@ -373,15 +472,44 @@ pub fn on_display_state(state: u32) {
     });
 }
 
-pub fn on_timer() {
-    STATE.with_borrow(|s| {
+pub fn set_locked(locked: bool) {
+    STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
-            unsafe {
-                let _ = KillTimer(Some(s.window), TIMER_SETTLE);
-            }
+            s.settle.locked = locked;
         }
     });
-    apply_all(None);
+}
+
+pub fn on_timer(id: usize) {
+    let now = monitors::read().map(|m| monitor_set(&m));
+    let recheck = STATE.with_borrow_mut(|s| {
+        let s = s.as_mut()?;
+        unsafe {
+            let _ = KillTimer(Some(s.window), id);
+        }
+        if id == TIMER_RECHECK {
+            return Some(std::mem::take(&mut s.recheck));
+        }
+        // The monitors have settled: remember them as they are now.
+        s.settle.display_changed(now, false);
+        None
+    });
+    match recheck {
+        Some(windows) => {
+            if !active() || mouse_down() {
+                return;
+            }
+            let (rules, monitors) = (rules(), monitors::connected());
+            for hwnd in windows {
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } && is_app_window(hwnd) {
+                    if let Some(exe) = exe_name(hwnd) {
+                        place(hwnd, &exe, &rules, &monitors);
+                    }
+                }
+            }
+        }
+        None => apply_all(None),
+    }
 }
 
 #[cfg(test)]
@@ -424,27 +552,57 @@ mod tests {
     }
 
     #[test]
+    fn failed_monitor_read_is_ignored() {
+        let mut settle = Settle::new(set(&["a", "b"]));
+        assert!(!settle.display_changed(None, true));
+        assert!(!settle.display_changed(Some(set(&[])), true));
+        // The last good set is kept, so a later resolution change is still not a monitor change.
+        assert!(!settle.display_changed(Some(set(&["a", "b"])), true));
+    }
+
+    #[test]
+    fn display_on_while_locked_is_ignored() {
+        let mut settle = Settle::new(set(&[]));
+        settle.locked = true;
+        assert!(!settle.display_state(0, true));
+        assert!(!settle.display_state(1, true));
+        settle.locked = false;
+        assert!(!settle.display_state(0, true));
+        assert!(settle.display_state(1, true));
+    }
+
+    #[test]
+    fn known_window_is_known_until_destroyed() {
+        let mut handled = Handled::default();
+        assert!(!handled.is_known(7));
+        handled.first_show(7);
+        assert!(handled.is_known(7));
+        handled.destroyed(7);
+        assert!(!handled.is_known(7));
+    }
+
+    #[test]
     fn display_change_without_set_change_is_ignored() {
         let mut settle = Settle::new(set(&["a", "b"]));
-        assert!(!settle.display_changed(set(&["b", "a"]), true));
-        assert!(settle.display_changed(set(&["a"]), true));
-        assert!(!settle.display_changed(set(&["a"]), true));
+        assert!(!settle.display_changed(Some(set(&["b", "a"])), true));
+        assert!(settle.display_changed(Some(set(&["a"])), true));
+        assert!(!settle.display_changed(Some(set(&["a"])), true));
     }
 
     #[test]
     fn settle_restarts_on_each_event() {
         let mut settle = Settle::new(set(&["a", "b"]));
-        assert!(settle.display_changed(set(&["b"]), true));
-        assert!(settle.display_changed(set(&["a", "b"]), true));
-        assert!(settle.display_changed(set(&["b"]), true));
+        assert!(settle.display_changed(Some(set(&["b"])), true));
+        assert!(settle.display_changed(Some(set(&["a", "b"])), true));
+        assert!(settle.display_changed(Some(set(&["b"])), true));
     }
 
     #[test]
     fn display_change_disabled_option() {
         let mut settle = Settle::new(set(&["a", "b"]));
-        assert!(!settle.display_changed(set(&["a"]), false));
+        assert!(!settle.display_changed(Some(set(&["a"])), false));
         // The set is still remembered, so turning the option on later compares with today.
-        assert!(!settle.display_changed(set(&["a"]), true));
+        assert!(!settle.display_changed(Some(set(&["a"])), true));
     }
 
     #[test]
