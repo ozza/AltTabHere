@@ -20,7 +20,7 @@ limit it to the current virtual desktop, but not to one monitor. (Alt)TabHere re
 Alt+Tab screen with one that lists only the windows on the monitor your cursor is on, and opens
 it on that monitor. Optionally, Win+D works the same way: it shows the desktop only on the
 monitor under the cursor and leaves the other screens as they are. It can also keep chosen apps
-on the monitor you pick, so they stop jumping to the other screen after sleep.
+on their monitor, so they stop jumping to the other screen after sleep.
 
 > [!NOTE]
 > **This project is vibe coded.** The code was written with an AI assistant. It runs with
@@ -39,8 +39,8 @@ on the monitor you pick, so they stop jumping to the other screen after sleep.
 - **Light**: a native program of about 380 KB that uses no CPU while you are not using it
 - **Private**: no network access and no data collection
 - **Optional Win+D for one monitor**: shows the desktop only on the monitor under the cursor
-- **Keep apps on a monitor**: puts chosen apps back on their monitor when they open, when a
-  monitor is connected or removed, and after sleep
+- **Keep apps on a monitor**: opens chosen apps on the monitor you pick, and puts them back
+  where they were after sleep or when a monitor is connected or removed
 - **English and Turkish**
 
 ## Install
@@ -78,16 +78,13 @@ that monitor brings them back. Win+M stays with Windows and still minimizes ever
 
 **Keep apps on a monitor** is useful when one monitor wakes up later than the other and Windows
 moves every window to the one that woke first. Under "Keep apps on a monitor" in the icon's menu,
-pick a monitor for an app. The app is put back on that monitor:
+pick a monitor for an app. Its windows open on that monitor. After sleep or screen standby, and
+when a monitor is connected or removed, each window goes back to the monitor it was on before. If
+you moved a window to another monitor by hand, it goes back there, not to the one you picked.
 
-- when one of its windows opens,
-- when a monitor is connected or removed,
-- after sleep or screen standby.
-
-Each of the three can be turned off in the same menu. A rule covers every window of the app, and
-a window you move by hand stays where you put it until one of these happens again. Monitors are
-recognized by the monitor itself and the port it uses, not by their order, so a rule keeps
-working when Windows changes which monitor is the main one.
+Each of the three can be turned off in the same menu. A rule covers every window of the app.
+Monitors are recognized by the monitor itself and the port it uses, not by their order, so a rule
+keeps working when Windows changes which monitor is the main one.
 
 ## Why administrator rights?
 

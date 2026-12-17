@@ -209,7 +209,7 @@ pub fn show_menu(hwnd: HWND) {
                 settings::set_rule(exe, screen.map(|m| (m.path.as_str(), m.label.as_str())));
                 keeper::refresh();
                 if screen.is_some() {
-                    keeper::apply_all(Some(exe));
+                    keeper::apply_all(Some(exe), false);
                 }
             }
             id => {

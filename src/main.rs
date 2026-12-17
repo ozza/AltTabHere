@@ -61,6 +61,10 @@ unsafe extern "system" fn window_proc(
             keeper::on_resume();
             return LRESULT(1);
         }
+        WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMSUSPEND => {
+            keeper::on_suspend();
+            return LRESULT(1);
+        }
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_POWERSETTINGCHANGE => {
             let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
             if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 4 {

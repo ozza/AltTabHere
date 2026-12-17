@@ -1,5 +1,6 @@
-//! Puts the windows of apps with a monitor rule back on their monitor: when a window first opens,
-//! when a monitor is connected or removed, and after sleep or screen standby.
+//! Keeps the windows of apps with a monitor rule where they belong. A window opens on its rule's
+//! monitor. After sleep, screen standby or a monitor change it goes back to the monitor it was on
+//! before, so a window the user moved by hand stays where they put it.
 
 use crate::hook;
 use crate::monitors::{self, Monitor};
@@ -32,6 +33,13 @@ fn target<'a>(exe: &str, rules: &[Rule], monitors: &'a [Monitor]) -> Option<&'a 
     monitors.iter().find(|m| m.path == rule.monitor)
 }
 
+/// Where a window goes back to: the monitor it was on before, or its rule's monitor when that
+/// one was never noted or is not connected.
+fn desired<'a>(seen: Option<&str>, rule: &str, monitors: &'a [Monitor]) -> Option<&'a Monitor> {
+    let find = |path: &str| monitors.iter().find(|m| m.path == path);
+    seen.and_then(find).or_else(|| find(rule))
+}
+
 /// Decides when the monitors have changed enough to put windows back.
 struct Settle {
     /// Paths of the connected monitors, sorted.
@@ -51,7 +59,8 @@ impl Settle {
     /// True when a monitor was connected or removed. Resolution or scale changes do not count,
     /// and neither does a read that failed while the display setup was changing.
     fn display_changed(&mut self, now: Option<Vec<String>>, enabled: bool) -> bool {
-        let Some(mut now) = now.filter(|n| !n.is_empty()) else { return false };
+        let read = now.filter(|n| !n.is_empty() && n.iter().all(|path| !path.is_empty()));
+        let Some(mut now) = read else { return false };
         now.sort();
         let changed = now != self.last_set;
         self.last_set = now;
@@ -87,6 +96,10 @@ impl Handled {
 struct State {
     window: HWND,
     hook: Option<HWINEVENTHOOK>,
+    /// Tells when the user has finished dragging a window.
+    drag_hook: Option<HWINEVENTHOOK>,
+    /// The monitor each window of a ruled app was last noted on, while every monitor was there.
+    last_seen: HashMap<isize, String>,
     rules: Vec<Rule>,
     handled: Handled,
     settle: Settle,
@@ -262,9 +275,7 @@ fn primary_work_offset() -> (i32, i32) {
         .map_or((0, 0), |m| (m.work.left - m.area.left, m.work.top - m.area.top))
 }
 
-/// Moves `hwnd` to its rule's monitor if it is somewhere else and that monitor is connected.
-fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
-    let Some(to) = target(exe, rules, monitors) else { return };
+fn place_at(hwnd: HWND, to: &Monitor, monitors: &[Monitor]) {
     let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if current == to.handle {
         return;
@@ -274,8 +285,65 @@ fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
     }
 }
 
-/// Puts every window of the apps with a rule on its monitor; only `exe`'s windows if given.
-pub fn apply_all(exe: Option<&str>) {
+fn remember(hwnd: HWND, path: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.last_seen.insert(hwnd.0 as isize, path.to_string());
+        }
+    });
+}
+
+/// Moves `hwnd` to its rule's monitor if it is somewhere else and that monitor is connected.
+fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
+    let Some(to) = target(exe, rules, monitors) else { return };
+    place_at(hwnd, to, monitors);
+    remember(hwnd, &to.path);
+}
+
+/// Moves `hwnd` back to the monitor it was on before the screens went off or a monitor left.
+fn restore(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
+    let Some(rule) = rules.iter().find(|r| r.exe == exe) else { return };
+    let seen = STATE.with_borrow(|s| s.as_ref()?.last_seen.get(&(hwnd.0 as isize)).cloned());
+    if let Some(to) = desired(seen.as_deref(), &rule.monitor, monitors) {
+        place_at(hwnd, to, monitors);
+    }
+}
+
+/// Notes the monitor of every window of a ruled app, or of `only`, while all monitors are there.
+fn note_positions(only: Option<HWND>) {
+    let Some(monitors) = monitors::read() else { return };
+    let mut set = monitor_set(&monitors);
+    set.sort();
+    if !STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.settle.last_set == set)) {
+        return;
+    }
+    let rules = rules();
+    let windows = match only {
+        Some(hwnd) => exe_name(hwnd).map(|exe| vec![(hwnd, exe)]).unwrap_or_default(),
+        None => windows_with_exe(|_| true),
+    };
+    let noted: Vec<(isize, String)> = windows
+        .into_iter()
+        .filter(|(_, exe)| rules.iter().any(|r| &r.exe == exe))
+        .filter_map(|(hwnd, _)| {
+            let handle = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let monitor = monitors.iter().find(|m| m.handle == handle)?;
+            Some((hwnd.0 as isize, monitor.path.clone()))
+        })
+        .collect();
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            if only.is_none() {
+                s.last_seen.clear();
+            }
+            s.last_seen.extend(noted);
+        }
+    });
+}
+
+/// Puts the windows of the apps with a rule in place; only `exe`'s windows if given. With
+/// `back`, each goes back to where it was before; otherwise to its rule's monitor.
+pub fn apply_all(exe: Option<&str>, back: bool) {
     let rules = rules();
     if rules.is_empty() || !active() {
         return;
@@ -288,7 +356,11 @@ pub fn apply_all(exe: Option<&str>) {
             continue;
         }
         if is_app_window(hwnd) {
-            place(hwnd, &name, &rules, &monitors);
+            if back {
+                restore(hwnd, &name, &rules, &monitors);
+            } else {
+                place(hwnd, &name, &rules, &monitors);
+            }
         } else if unsafe { !IsWindowVisible(hwnd).as_bool() } {
             hidden.push(hwnd.0 as isize);
         }
@@ -330,7 +402,12 @@ fn on_show(hwnd: HWND) {
         return;
     }
     if is_app_window(hwnd) {
-        place(hwnd, &exe, &rules, &monitors::connected());
+        if known {
+            // Hidden while the monitors changed: back to where it was.
+            restore(hwnd, &exe, &rules, &monitors::connected());
+        } else {
+            place(hwnd, &exe, &rules, &monitors::connected());
+        }
     }
     if !known {
         STATE.with_borrow_mut(|s| {
@@ -361,8 +438,13 @@ unsafe extern "system" fn on_event(
             if let Some(s) = s {
                 s.handled.destroyed(hwnd.0 as isize);
                 s.due.remove(&(hwnd.0 as isize));
+                s.last_seen.remove(&(hwnd.0 as isize));
             }
         });
+    } else if event == EVENT_SYSTEM_MOVESIZEEND {
+        if active() && GetAncestor(hwnd, GA_ROOT) == hwnd {
+            note_positions(Some(hwnd));
+        }
     } else if active() {
         on_show(hwnd);
     }
@@ -382,6 +464,8 @@ pub fn start(window: HWND) {
     STATE.set(Some(State {
         window,
         hook: None,
+        drag_hook: None,
+        last_seen: HashMap::new(),
         rules: Vec::new(),
         handled: Handled::default(),
         settle: Settle::new(set),
@@ -401,12 +485,27 @@ pub fn start(window: HWND) {
 pub fn refresh() {
     let rules = settings::rules();
     let wanted = active() && settings::place_on_open() && !rules.is_empty();
+    let watch_drags = active() && !rules.is_empty();
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        if let Some(hook) = s.hook.take() {
+        for hook in [s.hook.take(), s.drag_hook.take()].into_iter().flatten() {
             unsafe {
                 let _ = UnhookWinEvent(hook);
             }
+        }
+        if watch_drags {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_MOVESIZEEND,
+                    EVENT_SYSTEM_MOVESIZEEND,
+                    None,
+                    Some(on_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            s.drag_hook = (!hook.is_invalid()).then_some(hook);
         }
         s.handled.0.clear();
         s.due.clear();
@@ -460,8 +559,19 @@ pub fn on_resume() {
     });
 }
 
+/// The PC is going to sleep: note where the windows are.
+pub fn on_suspend() {
+    if active() {
+        note_positions(None);
+    }
+}
+
 /// The console display turned off (0), on (1) or dimmed (2).
 pub fn on_display_state(state: u32) {
+    // Before the screens go dark, while every monitor is still there.
+    if state != 1 && active() {
+        note_positions(None);
+    }
     let enabled = active() && settings::place_on_wake();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
@@ -508,7 +618,7 @@ pub fn on_timer(id: usize) {
                 }
             }
         }
-        None => apply_all(None),
+        None => apply_all(None, true),
     }
 }
 
@@ -549,6 +659,25 @@ mod tests {
 
     fn set(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn restores_to_where_the_window_was() {
+        let monitors = [monitor("a", true), monitor("b", false)];
+        // Moved by hand to "b" before sleep, rule says "a": goes back to "b".
+        assert_eq!(desired(Some("b"), "a", &monitors).unwrap().path, "b");
+        // Never noted: the rule's monitor.
+        assert_eq!(desired(None, "a", &monitors).unwrap().path, "a");
+        // Its monitor is not back yet: the rule's monitor for now.
+        assert_eq!(desired(Some("c"), "a", &monitors).unwrap().path, "a");
+        assert!(desired(Some("c"), "d", &monitors).is_none());
+    }
+
+    #[test]
+    fn monitor_without_a_path_is_a_failed_read() {
+        let mut settle = Settle::new(set(&["a", "b"]));
+        assert!(!settle.display_changed(Some(set(&["", "b"])), true));
+        assert_eq!(settle.last_set, set(&["a", "b"]));
     }
 
     #[test]

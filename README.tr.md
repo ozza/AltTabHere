@@ -20,7 +20,7 @@ Alt+Tab'ı bulunduğunuz sanal masaüstüyle sınırlayabilir, ama tek bir monit
 (Alt)TabHere, Alt+Tab ekranının yerine geçer: yalnızca imlecin bulunduğu monitördeki pencereleri
 listeler ve listeyi o monitörde açar. İsterseniz Win+D de aynı şekilde çalışır: masaüstünü yalnızca
 imlecin bulunduğu monitörde gösterir, diğer ekranlara dokunmaz. Seçtiğiniz uygulamaları
-belirlediğiniz monitörde de tutabilir; böylece uykudan sonra diğer ekrana kaçmazlar.
+kendi monitörlerinde de tutabilir; böylece uykudan sonra diğer ekrana kaçmazlar.
 
 > [!NOTE]
 > **Bu proje "vibe coding" ile yapıldı.** Kod, bir yapay zekâ asistanıyla yazıldı. Program
@@ -39,8 +39,8 @@ belirlediğiniz monitörde de tutabilir; böylece uykudan sonra diğer ekrana ka
 - **Hafif:** yaklaşık 380 KB, kullanmadığınız sürece işlemci harcamaz
 - **Gizliliğe saygılı:** internete bağlanmaz, veri toplamaz
 - **İsteğe bağlı tek monitörde Win+D:** masaüstünü yalnızca imlecin bulunduğu monitörde gösterir
-- **Uygulamaları monitörde tutma:** seçtiğiniz uygulamaları açılınca, bir monitör takılıp
-  çıkarılınca ve uykudan sonra kendi monitörlerine geri koyar
+- **Uygulamaları monitörde tutma:** seçtiğiniz uygulamaları belirlediğiniz monitörde açar; uykudan
+  sonra veya bir monitör takılıp çıkarılınca önceki yerlerine geri koyar
 - **İngilizce ve Türkçe**
 
 ## Kurulum
@@ -79,15 +79,12 @@ küçültür.
 
 **Uygulamaları monitörde tutma**, monitörlerden biri diğerinden geç uyandığında ve Windows bütün
 pencereleri önce uyanana taşıdığında işe yarar. Simgenin menüsündeki "Uygulamaları monitörde tut"
-altından bir uygulama için monitör seçin. Uygulama şu durumlarda o monitöre geri konur:
-
-- pencerelerinden biri açılınca,
-- bir monitör takılınca veya çıkarılınca,
-- uykudan veya ekran beklemesinden sonra.
+altından bir uygulama için monitör seçin. Pencereleri o monitörde açılır. Uykudan veya ekran
+beklemesinden sonra ve bir monitör takılıp çıkarılınca her pencere önceden durduğu monitöre geri
+konur. Bir pencereyi elle başka monitöre taşıdıysanız seçtiğiniz monitöre değil, oraya döner.
 
 Üçü de aynı menüden ayrı ayrı kapatılabilir. Bir kural, uygulamanın bütün pencereleri için
-geçerlidir. Elle taşıdığınız bir pencere ise bunlardan biri yeniden olana kadar bıraktığınız yerde
-kalır. Monitörler sıralarıyla değil, monitörün kendisi ve bağlı olduğu girişle tanınır; Windows
+geçerlidir. Monitörler sıralarıyla değil, monitörün kendisi ve bağlı olduğu girişle tanınır; Windows
 ana monitörü değiştirse bile kural çalışmaya devam eder.
 
 ## Neden yönetici izni istiyor?
