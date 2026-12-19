@@ -9,6 +9,7 @@ const LANGUAGE: PCWSTR = w!("Language");
 const ENABLED: PCWSTR = w!("Enabled");
 const SHOW_DESKTOP: PCWSTR = w!("ShowDesktop");
 const PLACE_ON_OPEN: PCWSTR = w!("PlaceOnOpen");
+const LOG: PCWSTR = w!("Log");
 const PLACE_ON_DISPLAY_CHANGE: PCWSTR = w!("PlaceOnDisplayChange");
 const PLACE_ON_WAKE: PCWSTR = w!("PlaceOnWake");
 /// One value per app: the exe name, and the monitor path and label it is kept on.
@@ -91,6 +92,11 @@ pub fn place_on_wake() -> bool {
 
 pub fn set_place_on_wake(on: bool) {
     write_number(PLACE_ON_WAKE, on as u32);
+}
+
+/// The diagnostic log; set by hand in the registry, read once at start.
+pub fn log_enabled() -> bool {
+    read_number(APP_KEY, LOG, 0) != 0
 }
 
 #[derive(Clone)]

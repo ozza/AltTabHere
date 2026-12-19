@@ -2,6 +2,7 @@
 //! monitor. After sleep, screen standby or a monitor change it goes back to the monitor it was on
 //! before, so a window the user moved by hand stays where they put it.
 
+use crate::diag;
 use crate::hook;
 use crate::monitors::{self, Monitor};
 use crate::placement::{covers, moved_rect};
@@ -301,14 +302,15 @@ fn primary_work_offset() -> (i32, i32) {
         .map_or((0, 0), |m| (m.work.left - m.area.left, m.work.top - m.area.top))
 }
 
-fn place_at(hwnd: HWND, to: &Monitor, monitors: &[Monitor]) {
+/// Moves `hwnd` onto `to`; true if it was somewhere else and was moved.
+fn place_at(hwnd: HWND, to: &Monitor, monitors: &[Monitor]) -> bool {
     let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if current == to.handle {
-        return;
+        return false;
     }
-    if let Some(from) = monitors.iter().find(|m| m.handle == current) {
-        move_to(hwnd, from, to);
-    }
+    let Some(from) = monitors.iter().find(|m| m.handle == current) else { return false };
+    move_to(hwnd, from, to);
+    true
 }
 
 fn remember(hwnd: HWND, path: &str) {
@@ -322,7 +324,9 @@ fn remember(hwnd: HWND, path: &str) {
 /// Moves `hwnd` to its rule's monitor if it is somewhere else and that monitor is connected.
 fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
     let Some(to) = target(exe, rules, monitors) else { return };
-    place_at(hwnd, to, monitors);
+    let before = diag::window(hwnd);
+    let moved = place_at(hwnd, to, monitors);
+    diag::log(|| format!("place {exe} {before} to={} moved={moved}", diag::monitor(&to.path)));
     remember(hwnd, &to.path);
 }
 
@@ -330,8 +334,15 @@ fn place(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
 fn restore(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
     let Some(rule) = rules.iter().find(|r| r.exe == exe) else { return };
     let seen = STATE.with_borrow(|s| s.as_ref()?.last_seen.get(&(hwnd.0 as isize)).cloned());
-    if let Some(to) = desired(seen.as_deref(), &rule.monitor, monitors) {
-        place_at(hwnd, to, monitors);
+    let to = desired(seen.as_deref(), &rule.monitor, monitors);
+    let before = diag::window(hwnd);
+    let moved = to.is_some_and(|to| place_at(hwnd, to, monitors));
+    diag::log(|| {
+        let seen = seen.as_deref().map_or("-", diag::monitor);
+        let to = to.map_or("-", |m| diag::monitor(&m.path));
+        format!("restore {exe} {before} seen={seen} rule={} to={to} moved={moved}", diag::monitor(&rule.monitor))
+    });
+    if let Some(to) = to {
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
                 s.watched.insert(hwnd.0 as isize, to.handle);
@@ -359,6 +370,7 @@ fn start_watch() {
             )
         };
         if !hook.is_invalid() {
+            diag::log(|| format!("watch start windows={}", s.watched.len()));
             s.watch_hook = Some(hook);
             unsafe {
                 SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
@@ -370,6 +382,10 @@ fn start_watch() {
 fn stop_watch() {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
+        for (&hwnd, _) in &s.watched {
+            let hwnd = HWND(hwnd as _);
+            diag::log(|| format!("watch end {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
+        }
         s.watched.clear();
         if let Some(hook) = s.watch_hook.take() {
             unsafe {
@@ -389,6 +405,7 @@ fn on_moved(hwnd: HWND) {
     STATE.with_borrow(|s| {
         let Some(s) = s else { return };
         if s.watched.get(&(hwnd.0 as isize)).is_some_and(|&to| to != current) {
+            diag::log(|| format!("drifted {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
             unsafe {
                 SetTimer(Some(s.window), TIMER_SETTLE, SETTLE_MS, None);
             }
@@ -402,6 +419,7 @@ fn note_positions(only: Option<HWND>) {
     let mut set = monitor_set(&monitors);
     set.sort();
     if !STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.settle.last_set == set)) {
+        diag::log(|| format!("note skipped monitors={}", diag::monitors(&set)));
         return;
     }
     let rules = rules();
@@ -412,9 +430,12 @@ fn note_positions(only: Option<HWND>) {
     let noted: Vec<(isize, String)> = windows
         .into_iter()
         .filter(|(_, exe)| rules.iter().any(|r| &r.exe == exe))
-        .filter_map(|(hwnd, _)| {
+        .filter_map(|(hwnd, exe)| {
             let handle = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
             let monitor = monitors.iter().find(|m| m.handle == handle)?;
+            if is_app_window(hwnd) {
+                diag::log(|| format!("note {exe} {} on={}", diag::window(hwnd), diag::monitor(&monitor.path)));
+            }
             Some((hwnd.0 as isize, monitor.path.clone()))
         })
         .collect();
@@ -628,6 +649,7 @@ fn start_settle_timer(s: &State) {
 
 pub fn on_display_change() {
     let now = monitors::read().map(|m| monitor_set(&m));
+    diag::log(|| format!("display_change monitors={}", now.as_deref().map_or("failed".into(), diag::monitors)));
     let enabled = active() && settings::place_on_display_change();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
@@ -640,6 +662,7 @@ pub fn on_display_change() {
 
 /// After the PC resumes from sleep.
 pub fn on_resume() {
+    diag::log(|| "resume".into());
     if !active() || !settings::place_on_wake() {
         return;
     }
@@ -652,6 +675,7 @@ pub fn on_resume() {
 
 /// The PC is going to sleep: note where the windows are.
 pub fn on_suspend() {
+    diag::log(|| "suspend".into());
     if active() {
         note_positions(None);
     }
@@ -659,6 +683,7 @@ pub fn on_suspend() {
 
 /// The console display turned off (0), on (1) or dimmed (2).
 pub fn on_display_state(state: u32) {
+    diag::log(|| format!("display_state {state}"));
     // Before the screens go dark, while every monitor is still there.
     if state != 1 && active() {
         note_positions(None);
@@ -674,6 +699,7 @@ pub fn on_display_state(state: u32) {
 }
 
 pub fn set_locked(locked: bool) {
+    diag::log(|| format!("locked {locked}"));
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
             s.settle.locked = locked;
@@ -687,6 +713,9 @@ pub fn on_timer(id: usize) {
         return;
     }
     let now = monitors::read().map(|m| monitor_set(&m));
+    if id == TIMER_SETTLE {
+        diag::log(|| format!("settle monitors={}", now.as_deref().map_or("failed".into(), diag::monitors)));
+    }
     let step = STATE.with_borrow_mut(|s| {
         let s = s.as_mut()?;
         unsafe {

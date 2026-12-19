@@ -3,6 +3,7 @@
 mod autostart;
 mod commands;
 mod desktop;
+mod diag;
 mod hook;
 mod i18n;
 mod keeper;
