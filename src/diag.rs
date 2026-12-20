@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsZoomed};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, IsZoomed,
+};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -23,6 +25,10 @@ fn path() -> Option<&'static PathBuf> {
         Some(dir.join("keeper.log"))
     })
     .as_ref()
+}
+
+pub fn on() -> bool {
+    path().is_some()
 }
 
 /// Writes one line; `line` is only built when the log is on.
@@ -67,6 +73,14 @@ pub fn window(hwnd: HWND) -> String {
         }
     };
     format!("{:x} {},{},{},{}{state}", hwnd.0 as isize, r.left, r.top, r.right, r.bottom)
+}
+
+/// Why a window may not count as an app window yet: "visible titled cloaked" flags.
+pub fn looks(hwnd: HWND) -> String {
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
+    let cloaked = crate::window_list::is_cloaked(hwnd);
+    format!("visible={visible} titled={titled} cloaked={cloaked}")
 }
 
 #[cfg(test)]

@@ -492,9 +492,17 @@ fn on_show(hwnd: HWND) {
         _ => (false, false),
     });
     if known && !due {
+        // Only worked out when the log is on; most windows have no rule and log nothing.
+        let exe = diag::on().then(|| exe_name(hwnd)).flatten();
+        if let Some(exe) = exe.filter(|e| rules().iter().any(|r| &r.exe == e)) {
+            diag::log(|| format!("show again {exe} {}", diag::window(hwnd)));
+        }
         return;
     }
-    let Some(exe) = exe_name(hwnd) else { return };
+    let Some(exe) = exe_name(hwnd) else {
+        diag::log(|| format!("show no exe {}", diag::window(hwnd)));
+        return;
+    };
     let rules = rules();
     if !rules.iter().any(|r| r.exe == exe) {
         return;
@@ -506,10 +514,15 @@ fn on_show(hwnd: HWND) {
             s.handled.first_show(key);
         }
     });
-    if mouse_down() {
+    let (mouse, app) = (mouse_down(), is_app_window(hwnd));
+    diag::log(|| {
+        let looks = diag::looks(hwnd);
+        format!("show {exe} {} known={known} mouse={mouse} app={app} {looks}", diag::window(hwnd))
+    });
+    if mouse {
         return;
     }
-    if is_app_window(hwnd) {
+    if app {
         if known {
             // Hidden while the monitors changed: back to where it was.
             restore(hwnd, &exe, &rules, &monitors::connected());
@@ -736,6 +749,7 @@ pub fn on_timer(id: usize) {
     match step {
         Some(Some(windows)) => {
             if !active() || mouse_down() {
+                diag::log(|| format!("recheck skipped windows={}", windows.len()));
                 return;
             }
             let (rules, monitors) = (rules(), monitors::connected());
@@ -744,6 +758,8 @@ pub fn on_timer(id: usize) {
                     if let Some(exe) = exe_name(hwnd) {
                         place(hwnd, &exe, &rules, &monitors);
                     }
+                } else {
+                    diag::log(|| format!("recheck not ready {} {}", diag::window(hwnd), diag::looks(hwnd)));
                 }
             }
         }
