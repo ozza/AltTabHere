@@ -26,11 +26,6 @@ kendi monitörlerinde de tutabilir; böylece uykudan sonra diğer ekrana kaçmaz
 > **Bu proje "vibe coding" ile yapıldı.** Kod, bir yapay zekâ asistanıyla yazıldı. Program
 > yönetici izniyle çalıştığı için, güvenmeden önce kodu incelemenizi öneririz.
 
-> [!WARNING]
-> **Henüz denenmedi:** farklı çözünürlükler ve ekran ölçekleri. Şimdiye kadar yalnızca
-> 2560×1440 ve 1920×1080 iki monitörü olan tek bir bilgisayarda kullanıldı; orada birkaç oyun ve
-> tam ekran uygulamayla da sorunsuz çalıştı.
-
 ## Özellikler
 
 - **Canlı önizleme:** görüntüleri Windows'un kendisi çizer
