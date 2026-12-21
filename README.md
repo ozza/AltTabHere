@@ -26,11 +26,6 @@ on their monitor, so they stop jumping to the other screen after sleep.
 > **This project is vibe coded.** The code was written with an AI assistant. It runs with
 > administrator rights, so look through the code before you trust it.
 
-> [!WARNING]
-> **Not tested yet:** other resolutions and display scales. So far it has been used only on one
-> PC with a 2560×1440 and a 1920×1080 monitor, where it also worked with a few games and full
-> screen apps.
-
 ## Features
 
 - **Live previews**, drawn by Windows itself
