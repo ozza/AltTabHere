@@ -17,3 +17,7 @@ not_connected=Not connected:
 no_apps=No open apps
 countdown_title=Apps to move to their monitors: {n}
 cancel=Cancel (Esc)
+wake_countdown=Count down after sleep, then move to the chosen monitors
+countdown_length=Countdown length
+seconds={n} seconds
+move_now=Move apps to their monitors now

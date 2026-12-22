@@ -17,6 +17,10 @@ const CMD_DESKTOP: u32 = 4;
 const CMD_PLACE_OPEN: u32 = 5;
 const CMD_PLACE_DISPLAY: u32 = 6;
 const CMD_PLACE_WAKE: u32 = 7;
+const CMD_WAKE_COUNTDOWN: u32 = 8;
+const CMD_MOVE_NOW: u32 = 9;
+/// Plus the length in seconds.
+const CMD_COUNTDOWN_LENGTH: u32 = 20;
 const CMD_LANGUAGE: u32 = 100;
 /// `CMD_RULE + app * RULE_STRIDE + choice`: choice 0 is "Any monitor", n is the n-th connected
 /// monitor, and `NOT_CONNECTED` is a rule's monitor that is missing now.
@@ -117,10 +121,22 @@ pub fn show_menu(hwnd: HWND) {
             (CMD_PLACE_OPEN, "place_open", settings::place_on_open()),
             (CMD_PLACE_DISPLAY, "place_display", settings::place_on_display_change()),
             (CMD_PLACE_WAKE, "place_wake", settings::place_on_wake()),
+            (CMD_WAKE_COUNTDOWN, "wake_countdown", settings::wake_countdown()),
         ];
         for (id, key, on) in options {
             item(keep, id as usize, tr(key), on, false, None);
         }
+        let Ok(lengths) = CreatePopupMenu() else { return };
+        for seconds in settings::COUNTDOWN_CHOICES {
+            let label = tr("seconds").replace("{n}", &seconds.to_string());
+            let chosen = settings::countdown_seconds() == seconds;
+            item(lengths, (CMD_COUNTDOWN_LENGTH + seconds) as usize, &label, chosen, false, None);
+        }
+        menu_style::set_background(lengths);
+        item(keep, 0, tr("countdown_length"), false, false, Some(lengths));
+        let _ = AppendMenuW(keep, MF_SEPARATOR, 0, PCWSTR::null());
+        let nothing_to_move = !enabled || rules.is_empty();
+        item(keep, CMD_MOVE_NOW as usize, tr("move_now"), false, nothing_to_move, None);
         let _ = AppendMenuW(keep, MF_SEPARATOR, 0, PCWSTR::null());
         if apps.is_empty() {
             item(keep, 0, tr("no_apps"), false, true, None);
@@ -196,6 +212,14 @@ pub fn show_menu(hwnd: HWND) {
                 settings::set_place_on_display_change(!settings::place_on_display_change());
             }
             CMD_PLACE_WAKE => settings::set_place_on_wake(!settings::place_on_wake()),
+            CMD_WAKE_COUNTDOWN => {
+                settings::set_wake_countdown(!settings::wake_countdown());
+                keeper::refresh();
+            }
+            CMD_MOVE_NOW => keeper::move_now(),
+            id if settings::COUNTDOWN_CHOICES.contains(&id.wrapping_sub(CMD_COUNTDOWN_LENGTH)) => {
+                settings::set_countdown_seconds(id - CMD_COUNTDOWN_LENGTH);
+            }
             CMD_EXIT => {
                 let _ = DestroyWindow(hwnd);
             }

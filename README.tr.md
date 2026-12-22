@@ -78,7 +78,14 @@ altından bir uygulama için monitör seçin. Pencereleri o monitörde açılır
 beklemesinden sonra ve bir monitör takılıp çıkarılınca her pencere önceden durduğu monitöre geri
 konur. Bir pencereyi elle başka monitöre taşıdıysanız seçtiğiniz monitöre değil, oraya döner.
 
-Üçü de aynı menüden ayrı ayrı kapatılabilir. Bir kural, uygulamanın bütün pencereleri için
+Uykudan veya ekran beklemesinden sonra nelerin taşınacağını önceden görmek için aynı menüden
+"Uykudan sonra geri sayıp seçilen monitörlere taşı" seçeneğini açın. Varsayılan olarak kapalıdır.
+Yanlış monitörde pencere varsa ana monitörün ortasında küçük bir pencere geri sayar, ardından
+uygulamalar önceden durdukları monitöre değil, seçtiğiniz monitörlere taşınır. Esc'ye veya İptal'e
+basarsanız hiçbir şey taşınmaz. Geri sayım 3, 5 veya 10 saniye sürer. "Uygulamaları şimdi
+monitörlerine taşı" aynı işi istediğiniz an, geri sayım olmadan yapar.
+
+Bunların hepsi aynı menüden ayrı ayrı kapatılabilir. Bir kural, uygulamanın bütün pencereleri için
 geçerlidir. Monitörler sıralarıyla değil, monitörün kendisi ve bağlı olduğu girişle tanınır; Windows
 ana monitörü değiştirse bile kural çalışmaya devam eder.
 

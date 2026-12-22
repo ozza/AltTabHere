@@ -67,7 +67,8 @@ mod tests {
     fn keep_apps_menu_is_translated() {
         let keys = [
             "keep_apps", "place_open", "place_display", "place_wake", "any_monitor",
-            "main_monitor", "not_connected", "no_apps",
+            "main_monitor", "not_connected", "no_apps", "wake_countdown", "countdown_length",
+            "seconds", "move_now", "countdown_title", "cancel",
         ];
         for locale in &LOCALES {
             for key in keys {

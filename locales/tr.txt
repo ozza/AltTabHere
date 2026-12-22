@@ -17,3 +17,7 @@ not_connected=Bağlı değil:
 no_apps=Açık uygulama yok
 countdown_title=Monitörüne taşınacak uygulama: {n}
 cancel=İptal (Esc)
+wake_countdown=Uykudan sonra geri sayıp seçilen monitörlere taşı
+countdown_length=Geri sayım süresi
+seconds={n} saniye
+move_now=Uygulamaları şimdi monitörlerine taşı

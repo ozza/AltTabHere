@@ -77,7 +77,14 @@ pick a monitor for an app. Its windows open on that monitor. After sleep or scre
 when a monitor is connected or removed, each window goes back to the monitor it was on before. If
 you moved a window to another monitor by hand, it goes back there, not to the one you picked.
 
-Each of the three can be turned off in the same menu. A rule covers every window of the app.
+To see what is about to move after sleep or screen standby, turn on "Count down after sleep, then
+move to the chosen monitors" in the same menu. It is off by default. When a window is on the wrong
+monitor, a small window counts down in the middle of the main monitor and the apps then move to
+the monitors you picked, not to the ones they were on before. Press Esc or Cancel and nothing is
+moved. The countdown takes 3, 5 or 10 seconds. "Move apps to their monitors now" does the same at
+any time, without a countdown.
+
+Each of these can be turned off in the same menu. A rule covers every window of the app.
 Monitors are recognized by the monitor itself and the port it uses, not by their order, so a rule
 keeps working when Windows changes which monitor is the main one.
 
