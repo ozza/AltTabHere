@@ -83,7 +83,8 @@ Uykudan veya ekran beklemesinden sonra nelerin taşınacağını önceden görme
 Yanlış monitörde pencere varsa ana monitörün ortasında küçük bir pencere geri sayar, ardından
 uygulamalar önceden durdukları monitöre değil, seçtiğiniz monitörlere taşınır. Esc'ye veya İptal'e
 basarsanız hiçbir şey taşınmaz. Geri sayım 3, 5 veya 10 saniye sürer. "Uygulamaları şimdi
-monitörlerine taşı" aynı işi istediğiniz an, geri sayım olmadan yapar.
+monitörlerine taşı" aynı işi istediğiniz an, geri sayım olmadan yapar. Geri sayım açıkken "Uyku
+veya ekran beklemesinden sonra yerine koy" seçeneğinin yerini alır.
 
 Bunların hepsi aynı menüden ayrı ayrı kapatılabilir. Bir kural, uygulamanın bütün pencereleri için
 geçerlidir. Monitörler sıralarıyla değil, monitörün kendisi ve bağlı olduğu girişle tanınır; Windows

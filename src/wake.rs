@@ -91,6 +91,10 @@ impl Wake {
         }
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.phase == Phase::Cancelled
+    }
+
     pub fn active(&self) -> bool {
         self.phase != Phase::Idle
     }

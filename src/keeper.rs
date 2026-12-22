@@ -382,7 +382,8 @@ fn ruled_windows(monitors: &[Monitor]) -> Vec<(HWND, String, HMONITOR)> {
         .collect()
 }
 
-/// Watches every window a wake may move for leaving its rule's monitor.
+/// Watches every window a wake may move for leaving its rule's monitor. The watch timer runs even
+/// with nothing to watch yet, since it ends the wake: a monitor can come back later than this.
 fn watch_rules(monitors: &[Monitor]) {
     let windows = ruled_windows(monitors);
     STATE.with_borrow_mut(|s| {
@@ -391,10 +392,9 @@ fn watch_rules(monitors: &[Monitor]) {
         }
     });
     start_watch();
-    STATE.with_borrow_mut(|s| {
-        // With nothing to watch the wake is over.
-        if let Some(s) = s.as_mut().filter(|s| s.watch_hook.is_none()) {
-            s.wake.stop();
+    STATE.with_borrow(|s| {
+        if let Some(s) = s {
+            start_watch_timer(s);
         }
     });
 }
@@ -420,9 +420,7 @@ fn start_watch() {
         if !hook.is_invalid() {
             diag::log(|| format!("watch start windows={}", s.watched.len()));
             s.watch_hook = Some(hook);
-            unsafe {
-                SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
-            }
+            start_watch_timer(s);
         }
     });
 }
@@ -436,6 +434,10 @@ fn stop_watch() {
             away |= is_app_window(hwnd) && unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } != to;
             diag::log(|| format!("watch end {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
         }
+        if s.wake.is_cancelled() {
+            // A settle still waiting would put the windows back once the wake is over.
+            stop_settle_timer(s);
+        }
         if s.wake.watch_ended(away) {
             // A move was missed while watching.
             start_settle_timer(s);
@@ -444,13 +446,25 @@ fn stop_watch() {
     });
 }
 
+fn start_watch_timer(s: &State) {
+    unsafe {
+        SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
+    }
+}
+
 fn drop_watch(s: &mut State) {
     s.watched.clear();
-    if let Some(hook) = s.watch_hook.take() {
-        unsafe {
+    unsafe {
+        let _ = KillTimer(Some(s.window), TIMER_WATCH);
+        if let Some(hook) = s.watch_hook.take() {
             let _ = UnhookWinEvent(hook);
-            let _ = KillTimer(Some(s.window), TIMER_WATCH);
         }
+    }
+}
+
+fn stop_settle_timer(s: &State) {
+    unsafe {
+        let _ = KillTimer(Some(s.window), TIMER_SETTLE);
     }
 }
 
@@ -473,6 +487,10 @@ fn stop_wake() {
     countdown::dismiss();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
+            if s.wake.active() {
+                drop_watch(s);
+                stop_settle_timer(s);
+            }
             s.wake.stop();
             s.by_hand.clear();
         }
@@ -492,21 +510,19 @@ fn on_countdown(finished: bool) {
     diag::log(|| format!("countdown {}", if finished { "done" } else { "cancelled" }));
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        unsafe {
-            if finished {
-                if s.wake.finished() {
-                    // The settle timer waits for the mouse button and for monitors half back.
+        if finished {
+            if s.wake.finished() {
+                // The settle timer waits for the mouse button and for monitors half back.
+                unsafe {
                     SetTimer(Some(s.window), TIMER_SETTLE, MOVE_MS, None);
                 }
-            } else if s.wake.cancelled() {
-                let _ = KillTimer(Some(s.window), TIMER_SETTLE);
-                s.due.clear();
-                if s.watch_hook.is_some() {
-                    SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
-                } else {
-                    s.wake.stop();
-                }
             }
+        } else if s.wake.cancelled() {
+            stop_settle_timer(s);
+            s.due.clear();
+            // Nothing is watched any more; the timer alone marks the end of the wake.
+            drop_watch(s);
+            start_watch_timer(s);
         }
     });
 }

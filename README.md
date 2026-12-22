@@ -82,7 +82,8 @@ move to the chosen monitors" in the same menu. It is off by default. When a wind
 monitor, a small window counts down in the middle of the main monitor and the apps then move to
 the monitors you picked, not to the ones they were on before. Press Esc or Cancel and nothing is
 moved. The countdown takes 3, 5 or 10 seconds. "Move apps to their monitors now" does the same at
-any time, without a countdown.
+any time, without a countdown. While the countdown is on, it replaces "Put back after sleep or
+screen standby".
 
 Each of these can be turned off in the same menu. A rule covers every window of the app.
 Monitors are recognized by the monitor itself and the port it uses, not by their order, so a rule
