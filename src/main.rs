@@ -2,6 +2,7 @@
 
 mod autostart;
 mod commands;
+mod countdown;
 mod desktop;
 mod diag;
 mod hook;

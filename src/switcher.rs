@@ -81,7 +81,7 @@ thread_local! {
     static PREVIOUS: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
-fn scale(value: i32, dpi: i32) -> i32 {
+pub(crate) fn scale(value: i32, dpi: i32) -> i32 {
     value * dpi / 96
 }
 
@@ -246,7 +246,7 @@ fn aspect(hwnd: HWND) -> f32 {
     (rect.right - rect.left).max(1) as f32 / (rect.bottom - rect.top).max(1) as f32
 }
 
-fn create_font(height: i32) -> HFONT {
+pub(crate) fn create_font(height: i32) -> HFONT {
     unsafe {
         CreateFontW(
             -height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0,

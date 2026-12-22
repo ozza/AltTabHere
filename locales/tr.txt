@@ -15,3 +15,5 @@ any_monitor=Herhangi bir monitör
 main_monitor=(ana)
 not_connected=Bağlı değil:
 no_apps=Açık uygulama yok
+countdown_title=Monitörüne taşınacak uygulama: {n}
+cancel=İptal (Esc)

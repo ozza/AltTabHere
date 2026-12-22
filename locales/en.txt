@@ -15,3 +15,5 @@ any_monitor=Any monitor
 main_monitor=(main)
 not_connected=Not connected:
 no_apps=No open apps
+countdown_title=Apps to move to their monitors: {n}
+cancel=Cancel (Esc)
