@@ -382,9 +382,15 @@ fn start_watch() {
 fn stop_watch() {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        for (&hwnd, _) in &s.watched {
+        let mut away = false;
+        for (&hwnd, &to) in &s.watched {
             let hwnd = HWND(hwnd as _);
+            away |= is_app_window(hwnd) && unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } != to;
             diag::log(|| format!("watch end {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
+        }
+        if away {
+            // A move was missed while watching.
+            start_settle_timer(s);
         }
         s.watched.clear();
         if let Some(hook) = s.watch_hook.take() {
@@ -396,19 +402,16 @@ fn stop_watch() {
     });
 }
 
-/// A watched window moved: if it left its monitor, put the windows back again shortly.
+/// A watched window moved: if it left its monitor, put the windows back again shortly. A mouse
+/// button being down does not mean the user is dragging it: a click can come at the same moment.
+/// A real drag is noted when it ends, so the window then stays where it was dropped.
 fn on_moved(hwnd: HWND) {
-    if mouse_down() {
-        return;
-    }
     let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     STATE.with_borrow(|s| {
         let Some(s) = s else { return };
         if s.watched.get(&(hwnd.0 as isize)).is_some_and(|&to| to != current) {
-            diag::log(|| format!("drifted {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
-            unsafe {
-                SetTimer(Some(s.window), TIMER_SETTLE, SETTLE_MS, None);
-            }
+            diag::log(|| format!("drifted {} {} mouse={}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd), mouse_down()));
+            start_settle_timer(s);
         }
     });
 }
@@ -723,6 +726,10 @@ pub fn set_locked(locked: bool) {
 pub fn on_timer(id: usize) {
     if id == TIMER_WATCH {
         stop_watch();
+        return;
+    }
+    if id == TIMER_SETTLE && mouse_down() {
+        // The user may be dragging a window; the timer keeps running and tries again.
         return;
     }
     let now = monitors::read().map(|m| monitor_set(&m));
