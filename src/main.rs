@@ -15,6 +15,7 @@ mod settings;
 mod switcher;
 mod theme;
 mod tray;
+mod wake;
 mod window_list;
 
 use std::sync::atomic::{AtomicU32, Ordering};
