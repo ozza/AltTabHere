@@ -2,11 +2,13 @@
 //! monitor. After sleep, screen standby or a monitor change it goes back to the monitor it was on
 //! before, so a window the user moved by hand stays where they put it.
 
+use crate::countdown;
 use crate::diag;
 use crate::hook;
 use crate::monitors::{self, Monitor};
 use crate::placement::{covers, moved_rect};
 use crate::settings::{self, Rule};
+use crate::wake::{Action, Wake};
 use crate::window_list;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,8 @@ pub const TIMER_WATCH: usize = 12;
 /// How long windows are watched after being put back. Windows can move a maximized window again
 /// a few seconds after a monitor comes back, following the monitor it was maximized on meanwhile.
 const WATCH_MS: u32 = 20000;
+/// From the end of the countdown to the move.
+const MOVE_MS: u32 = 50;
 
 fn target<'a>(exe: &str, rules: &[Rule], monitors: &'a [Monitor]) -> Option<&'a Monitor> {
     let rule = rules.iter().find(|r| r.exe == exe)?;
@@ -134,6 +138,12 @@ struct State {
     /// Windows just put back, with the monitor they belong on, while the watch runs.
     watched: HashMap<isize, HMONITOR>,
     watch_hook: Option<HWINEVENTHOOK>,
+    /// The wake being handled while the countdown option is on.
+    wake: Wake,
+    /// Windows the user dragged to another monitor since the wake; they stay there.
+    by_hand: HashSet<isize>,
+    /// The window being dragged, and the monitor it was on when the drag began.
+    drag_from: Option<(isize, HMONITOR)>,
 }
 
 thread_local! {
@@ -351,6 +361,44 @@ fn restore(hwnd: HWND, exe: &str, rules: &[Rule], monitors: &[Monitor]) {
     }
 }
 
+fn by_hand() -> HashSet<isize> {
+    STATE.with_borrow(|s| s.as_ref().map(|s| s.by_hand.clone()).unwrap_or_default())
+}
+
+fn monitor_of(hwnd: HWND) -> HMONITOR {
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// The app windows a wake may move, with their exe names and their rules' monitors.
+fn ruled_windows(monitors: &[Monitor]) -> Vec<(HWND, String, HMONITOR)> {
+    let (rules, by_hand) = (rules(), by_hand());
+    app_windows()
+        .into_iter()
+        .filter(|(hwnd, _)| !by_hand.contains(&(hwnd.0 as isize)))
+        .filter_map(|(hwnd, exe)| {
+            let to = target(&exe, &rules, monitors)?.handle;
+            Some((hwnd, exe, to))
+        })
+        .collect()
+}
+
+/// Watches every window a wake may move for leaving its rule's monitor.
+fn watch_rules(monitors: &[Monitor]) {
+    let windows = ruled_windows(monitors);
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.watched = windows.into_iter().map(|(hwnd, _, to)| (hwnd.0 as isize, to)).collect();
+        }
+    });
+    start_watch();
+    STATE.with_borrow_mut(|s| {
+        // With nothing to watch the wake is over.
+        if let Some(s) = s.as_mut().filter(|s| s.watch_hook.is_none()) {
+            s.wake.stop();
+        }
+    });
+}
+
 /// Watches the windows just put back for a while, so that a later move by Windows is undone.
 fn start_watch() {
     STATE.with_borrow_mut(|s| {
@@ -388,18 +436,85 @@ fn stop_watch() {
             away |= is_app_window(hwnd) && unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } != to;
             diag::log(|| format!("watch end {} {}", exe_name(hwnd).unwrap_or_default(), diag::window(hwnd)));
         }
-        if away {
+        if s.wake.watch_ended(away) {
             // A move was missed while watching.
             start_settle_timer(s);
         }
-        s.watched.clear();
-        if let Some(hook) = s.watch_hook.take() {
-            unsafe {
-                let _ = UnhookWinEvent(hook);
-                let _ = KillTimer(Some(s.window), TIMER_WATCH);
+        drop_watch(s);
+    });
+}
+
+fn drop_watch(s: &mut State) {
+    s.watched.clear();
+    if let Some(hook) = s.watch_hook.take() {
+        unsafe {
+            let _ = UnhookWinEvent(hook);
+            let _ = KillTimer(Some(s.window), TIMER_WATCH);
+        }
+    }
+}
+
+/// Starts handling a wake with the countdown.
+fn begin_wake() {
+    countdown::dismiss();
+    diag::log(|| "wake begin".into());
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            drop_watch(s);
+            s.by_hand.clear();
+            s.wake.begin();
+            start_settle_timer(s);
+        }
+    });
+}
+
+/// Forgets the wake, for example because the screens went off again.
+fn stop_wake() {
+    countdown::dismiss();
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.wake.stop();
+            s.by_hand.clear();
+        }
+    });
+}
+
+/// Opens the countdown for the apps whose windows are `away`.
+fn ask(away: &[String]) {
+    diag::log(|| format!("countdown start apps={}", away.join(",")));
+    if !countdown::show(settings::countdown_seconds(), away, on_countdown) {
+        on_countdown(true);
+    }
+}
+
+/// The time is up, or the user cancelled.
+fn on_countdown(finished: bool) {
+    diag::log(|| format!("countdown {}", if finished { "done" } else { "cancelled" }));
+    STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return };
+        unsafe {
+            if finished {
+                if s.wake.finished() {
+                    // The settle timer waits for the mouse button and for monitors half back.
+                    SetTimer(Some(s.window), TIMER_SETTLE, MOVE_MS, None);
+                }
+            } else if s.wake.cancelled() {
+                let _ = KillTimer(Some(s.window), TIMER_SETTLE);
+                s.due.clear();
+                if s.watch_hook.is_some() {
+                    SetTimer(Some(s.window), TIMER_WATCH, WATCH_MS, None);
+                } else {
+                    s.wake.stop();
+                }
             }
         }
     });
+}
+
+/// Moves every app with a rule to its monitor now, asked for from the menu.
+pub fn move_now() {
+    stop_wake();
+    apply_all(None, false);
 }
 
 /// A watched window moved: if it left its monitor, put the windows back again shortly. A mouse
@@ -455,6 +570,10 @@ fn note_positions(only: Option<HWND>) {
 /// Puts the windows of the apps with a rule in place; only `exe`'s windows if given. With
 /// `back`, each goes back to where it was before; otherwise to its rule's monitor.
 pub fn apply_all(exe: Option<&str>, back: bool) {
+    apply_except(&HashSet::new(), exe, back);
+}
+
+fn apply_except(skip: &HashSet<isize>, exe: Option<&str>, back: bool) {
     let rules = rules();
     if rules.is_empty() || !active() {
         return;
@@ -463,7 +582,8 @@ pub fn apply_all(exe: Option<&str>, back: bool) {
     let mut hidden = Vec::new();
     let has_rule = |name: &String| rules.iter().any(|r| &r.exe == name);
     for (hwnd, name) in windows_with_exe(|_| true) {
-        if !has_rule(&name) || exe.is_some_and(|e| e != name) {
+        let skipped = skip.contains(&(hwnd.0 as isize));
+        if skipped || !has_rule(&name) || exe.is_some_and(|e| e != name) {
             continue;
         }
         if is_app_window(hwnd) {
@@ -474,6 +594,9 @@ pub fn apply_all(exe: Option<&str>, back: bool) {
             }
         } else if unsafe { !IsWindowVisible(hwnd).as_bool() } {
             hidden.push(hwnd.0 as isize);
+            if let Some(to) = target(&name, &rules, &monitors).filter(|_| !back) {
+                remember(hwnd, &to.path);
+            }
         }
     }
     STATE.with_borrow_mut(|s| {
@@ -545,6 +668,20 @@ fn on_show(hwnd: HWND) {
     }
 }
 
+/// A drag ended. During a wake, a window dropped on another monitor stays there; a click on the
+/// title bar also ends here, but leaves the window where it was.
+fn on_dragged(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return };
+        let from = s.drag_from.take().filter(|&(window, _)| window == key);
+        if s.wake.active() && from.is_none_or(|(_, monitor)| monitor != monitor_of(hwnd)) {
+            s.by_hand.insert(key);
+            s.watched.remove(&key);
+        }
+    });
+}
+
 unsafe extern "system" fn on_event(
     _: HWINEVENTHOOK,
     event: u32,
@@ -570,7 +707,14 @@ unsafe extern "system" fn on_event(
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if active() && GetAncestor(hwnd, GA_ROOT) == hwnd {
             note_positions(Some(hwnd));
+            on_dragged(hwnd);
         }
+    } else if event == EVENT_SYSTEM_MOVESIZESTART {
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.drag_from = Some((hwnd.0 as isize, monitor_of(hwnd)));
+            }
+        });
     } else if active() {
         on_show(hwnd);
     }
@@ -599,6 +743,9 @@ pub fn start(window: HWND) {
         due: HashSet::new(),
         watched: HashMap::new(),
         watch_hook: None,
+        wake: Wake::default(),
+        by_hand: HashSet::new(),
+        drag_from: None,
     }));
     refresh();
     // Apps that started before us at sign-in were never seen opening.
@@ -611,6 +758,7 @@ pub fn start(window: HWND) {
 
 /// Reloads the rules, and hooks window events only while a rule applies when a window opens.
 pub fn refresh() {
+    stop_wake();
     let rules = settings::rules();
     let wanted = active() && settings::place_on_open() && !rules.is_empty();
     let watch_drags = active() && !rules.is_empty();
@@ -624,7 +772,7 @@ pub fn refresh() {
         if watch_drags {
             let hook = unsafe {
                 SetWinEventHook(
-                    EVENT_SYSTEM_MOVESIZEEND,
+                    EVENT_SYSTEM_MOVESIZESTART,
                     EVENT_SYSTEM_MOVESIZEEND,
                     None,
                     Some(on_event),
@@ -669,16 +817,24 @@ pub fn on_display_change() {
     let enabled = active() && settings::place_on_display_change();
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
-            if s.settle.display_changed(now, enabled) {
+            if s.settle.display_changed(now, enabled || s.wake.active()) {
                 start_settle_timer(s);
             }
         }
     });
+    countdown::recenter();
 }
 
 /// After the PC resumes from sleep.
 pub fn on_resume() {
     diag::log(|| "resume".into());
+    if active() && settings::wake_countdown() {
+        // With the screens still off, their turning on is the wake.
+        if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.settle.display != Some(0))) {
+            begin_wake();
+        }
+        return;
+    }
     if !active() || !settings::place_on_wake() {
         return;
     }
@@ -692,6 +848,7 @@ pub fn on_resume() {
 /// The PC is going to sleep: note where the windows are.
 pub fn on_suspend() {
     diag::log(|| "suspend".into());
+    stop_wake();
     if active() {
         note_positions(None);
     }
@@ -704,7 +861,15 @@ pub fn on_display_state(state: u32) {
     if state != 1 && active() {
         note_positions(None);
     }
-    let enabled = active() && settings::place_on_wake();
+    if state != 1 {
+        stop_wake();
+    }
+    let counts_down = active() && settings::wake_countdown();
+    let was_off = STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.settle.display == Some(0)));
+    if counts_down && was_off && state == 1 {
+        begin_wake();
+    }
+    let enabled = active() && settings::place_on_wake() && !counts_down;
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
             if s.settle.display_state(state, enabled) {
@@ -719,8 +884,40 @@ pub fn set_locked(locked: bool) {
     STATE.with_borrow_mut(|s| {
         if let Some(s) = s {
             s.settle.locked = locked;
+            if !locked && s.wake.active() {
+                start_settle_timer(s);
+            }
         }
     });
+}
+
+/// The monitors have been quiet for a moment: put windows back, or go on with the wake.
+fn on_settled() {
+    let monitors = monitors::connected();
+    let away: Vec<String> = ruled_windows(&monitors)
+        .into_iter()
+        .filter(|&(hwnd, _, to)| monitor_of(hwnd) != to)
+        .map(|(_, exe, _)| exe)
+        .collect();
+    let action = STATE.with_borrow_mut(|s| {
+        s.as_mut().map_or(Action::Nothing, |s| s.wake.settled(!away.is_empty(), s.settle.locked))
+    });
+    match action {
+        Action::PutBack => {
+            apply_all(None, true);
+            start_watch();
+        }
+        Action::Ask => {
+            watch_rules(&monitors);
+            ask(&away);
+        }
+        // With every window in place, this only marks the hidden ones to be moved when shown.
+        Action::Watch | Action::Move => {
+            apply_except(&by_hand(), None, false);
+            watch_rules(&monitors);
+        }
+        Action::Nothing => {}
+    }
 }
 
 pub fn on_timer(id: usize) {
@@ -770,10 +967,7 @@ pub fn on_timer(id: usize) {
                 }
             }
         }
-        Some(None) => {
-            apply_all(None, true);
-            start_watch();
-        }
+        Some(None) => on_settled(),
         None => {}
     }
 }

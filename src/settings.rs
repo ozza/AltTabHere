@@ -12,6 +12,10 @@ const PLACE_ON_OPEN: PCWSTR = w!("PlaceOnOpen");
 const LOG: PCWSTR = w!("Log");
 const PLACE_ON_DISPLAY_CHANGE: PCWSTR = w!("PlaceOnDisplayChange");
 const PLACE_ON_WAKE: PCWSTR = w!("PlaceOnWake");
+const WAKE_COUNTDOWN: PCWSTR = w!("WakeCountdown");
+const COUNTDOWN_SECONDS: PCWSTR = w!("CountdownSeconds");
+/// The first one is the default.
+pub const COUNTDOWN_CHOICES: [u32; 3] = [3, 5, 10];
 /// One value per app: the exe name, and the monitor path and label it is kept on.
 const RULES_KEY: PCWSTR = w!(r"Software\AltTabHere\Monitors");
 
@@ -92,6 +96,28 @@ pub fn place_on_wake() -> bool {
 
 pub fn set_place_on_wake(on: bool) {
     write_number(PLACE_ON_WAKE, on as u32);
+}
+
+/// After a wake, count down and move apps to their rules' monitors instead of putting windows
+/// back silently.
+pub fn wake_countdown() -> bool {
+    read_number(APP_KEY, WAKE_COUNTDOWN, 0) != 0
+}
+
+pub fn set_wake_countdown(on: bool) {
+    write_number(WAKE_COUNTDOWN, on as u32);
+}
+
+fn valid_seconds(value: u32) -> u32 {
+    if COUNTDOWN_CHOICES.contains(&value) { value } else { COUNTDOWN_CHOICES[0] }
+}
+
+pub fn countdown_seconds() -> u32 {
+    valid_seconds(read_number(APP_KEY, COUNTDOWN_SECONDS, COUNTDOWN_CHOICES[0]))
+}
+
+pub fn set_countdown_seconds(seconds: u32) {
+    write_number(COUNTDOWN_SECONDS, seconds);
 }
 
 /// The diagnostic log; set by hand in the registry, read once at start.
@@ -190,6 +216,16 @@ pub fn delete_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_length_is_one_of_the_choices() {
+        for seconds in COUNTDOWN_CHOICES {
+            assert_eq!(valid_seconds(seconds), seconds);
+        }
+        for other in [0, 4, 4_000_000_000] {
+            assert_eq!(valid_seconds(other), 3);
+        }
+    }
 
     #[test]
     fn parses_rule_value() {
