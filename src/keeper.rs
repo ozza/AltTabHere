@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{MonitorFromRect, MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -131,8 +131,12 @@ struct State {
     rules: Vec<Rule>,
     handled: Handled,
     settle: Settle,
-    /// Windows that opened in the last second, checked once more.
-    recheck: Vec<HWND>,
+    /// Windows that were just shown, placed again after a second or once the mouse button is up.
+    /// True for a window that goes back to where it was, false for one that goes by its rule.
+    recheck: Vec<(HWND, bool)>,
+    /// Windows just placed while maximized, with the monitor they belong on. Their restore
+    /// position is checked with the recheck.
+    maximized: Vec<(HWND, HMONITOR)>,
     /// Hidden windows a monitor change or wake could not move; moved when they are shown.
     due: HashSet<isize>,
     /// Windows just put back, with the monitor they belong on, while the watch runs.
@@ -195,7 +199,7 @@ pub fn is_app_window(hwnd: HWND) -> bool {
     is_unowned(hwnd) && window_list::is_listable(hwnd) && !window_list::is_cloaked(hwnd)
 }
 
-/// The user is dragging, for example a tab out of a browser; the new window goes where they drop it.
+/// The user may be dragging, for example a tab out of a browser, or only clicking somewhere.
 fn mouse_down() -> bool {
     let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
     unsafe { GetAsyncKeyState(button.0 as i32) < 0 }
@@ -284,6 +288,37 @@ fn move_to(hwnd: HWND, from: &Monitor, to: &Monitor) {
     }
 }
 
+/// Some apps (TradingView) keep their own restore position and write it back when a maximized
+/// window is moved, so the window returns to the old monitor once it is minimized and restored.
+/// They note a new position only while the window is not maximized, so it is moved that way.
+/// A window that has left `on` meanwhile is not touched.
+fn fix_restore_position(hwnd: HWND, on: HMONITOR, monitors: &[Monitor]) {
+    unsafe {
+        let mut placement =
+            WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if !IsZoomed(hwnd).as_bool()
+            || monitor_of(hwnd) != on
+            || GetWindowPlacement(hwnd, &mut placement).is_err()
+        {
+            return;
+        }
+        let offset = primary_work_offset();
+        let mut normal = placement.rcNormalPosition;
+        shift(&mut normal, offset.0, offset.1);
+        let at = MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST);
+        let find = |handle| monitors.iter().find(|m| m.handle == handle);
+        let (Some(from), Some(to)) = (find(at), find(on)) else { return };
+        if at == on {
+            return;
+        }
+        diag::log(|| format!("restore position {} to={}", diag::window(hwnd), diag::monitor(&to.path)));
+        // Three separate steps, since a window maximizes on the monitor it is on at that moment.
+        let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+        set_rect(hwnd, moved_rect(normal, from.work, to.work));
+        let _ = ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED);
+    }
+}
+
 fn set_rect(hwnd: HWND, rect: RECT) {
     unsafe {
         let _ = SetWindowPos(
@@ -314,6 +349,15 @@ fn primary_work_offset() -> (i32, i32) {
 
 /// Moves `hwnd` onto `to`; true if it was somewhere else and was moved.
 fn place_at(hwnd: HWND, to: &Monitor, monitors: &[Monitor]) -> bool {
+    if unsafe { IsZoomed(hwnd).as_bool() } {
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s {
+                s.maximized.retain(|&(window, _)| window != hwnd);
+                s.maximized.push((hwnd, to.handle));
+                start_recheck_timer(s);
+            }
+        });
+    }
     let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if current == to.handle {
         return false;
@@ -661,10 +705,12 @@ fn on_show(hwnd: HWND) {
         let looks = diag::looks(hwnd);
         format!("show {exe} {} known={known} mouse={mouse} app={app} {looks}", diag::window(hwnd))
     });
-    if mouse {
+    // A tab being dragged out of a browser: the new window stays where the user drops it.
+    if STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.drag_from.is_some_and(|(window, _)| window == key))) {
         return;
     }
-    if app {
+    // With the button down, the recheck places the window after the release, unless it is dragged.
+    if app && !mouse {
         if known {
             // Hidden while the monitors changed: back to where it was.
             restore(hwnd, &exe, &rules, &monitors::connected());
@@ -672,13 +718,11 @@ fn on_show(hwnd: HWND) {
             place(hwnd, &exe, &rules, &monitors::connected());
         }
     }
-    if !known {
+    if !known || mouse {
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
-                s.recheck.push(hwnd);
-                unsafe {
-                    SetTimer(Some(s.window), TIMER_RECHECK, RECHECK_MS, None);
-                }
+                s.recheck.push((hwnd, known));
+                start_recheck_timer(s);
             }
         });
     }
@@ -729,6 +773,8 @@ unsafe extern "system" fn on_event(
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
                 s.drag_from = Some((hwnd.0 as isize, monitor_of(hwnd)));
+                s.recheck.retain(|&(window, _)| window != hwnd);
+                s.maximized.retain(|&(window, _)| window != hwnd);
             }
         });
     } else if active() {
@@ -756,6 +802,7 @@ pub fn start(window: HWND) {
         handled: Handled::default(),
         settle: Settle::new(set),
         recheck: Vec::new(),
+        maximized: Vec::new(),
         due: HashSet::new(),
         watched: HashMap::new(),
         watch_hook: None,
@@ -802,6 +849,7 @@ pub fn refresh() {
         s.handled.0.clear();
         s.due.clear();
         s.recheck.clear();
+        s.maximized.clear();
         if wanted {
             seed(&mut s.handled, &rules);
             let hook = unsafe {
@@ -819,6 +867,12 @@ pub fn refresh() {
         }
         s.rules = rules;
     });
+}
+
+fn start_recheck_timer(s: &State) {
+    unsafe {
+        SetTimer(Some(s.window), TIMER_RECHECK, RECHECK_MS, None);
+    }
 }
 
 fn start_settle_timer(s: &State) {
@@ -941,7 +995,7 @@ pub fn on_timer(id: usize) {
         stop_watch();
         return;
     }
-    if id == TIMER_SETTLE && mouse_down() {
+    if (id == TIMER_SETTLE || id == TIMER_RECHECK) && mouse_down() {
         // The user may be dragging a window; the timer keeps running and tries again.
         return;
     }
@@ -955,7 +1009,7 @@ pub fn on_timer(id: usize) {
             let _ = KillTimer(Some(s.window), id);
         }
         if id == TIMER_RECHECK {
-            return Some(Some(std::mem::take(&mut s.recheck)));
+            return Some(Some((std::mem::take(&mut s.recheck), std::mem::take(&mut s.maximized))));
         }
         if !s.settle.settled(now) {
             // A monitor is only half back: read again shortly.
@@ -967,16 +1021,23 @@ pub fn on_timer(id: usize) {
         Some(None)
     });
     match step {
-        Some(Some(windows)) => {
-            if !active() || mouse_down() {
+        Some(Some((windows, maximized))) => {
+            if !active() {
                 diag::log(|| format!("recheck skipped windows={}", windows.len()));
                 return;
             }
             let (rules, monitors) = (rules(), monitors::connected());
-            for hwnd in windows {
+            for (hwnd, on) in maximized {
+                fix_restore_position(hwnd, on, &monitors);
+            }
+            for (hwnd, back) in windows {
                 if unsafe { IsWindow(Some(hwnd)).as_bool() } && is_app_window(hwnd) {
                     if let Some(exe) = exe_name(hwnd) {
-                        place(hwnd, &exe, &rules, &monitors);
+                        if back {
+                            restore(hwnd, &exe, &rules, &monitors);
+                        } else {
+                            place(hwnd, &exe, &rules, &monitors);
+                        }
                     }
                 } else {
                     diag::log(|| format!("recheck not ready {} {}", diag::window(hwnd), diag::looks(hwnd)));
